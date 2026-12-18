@@ -68,7 +68,8 @@ class Settings:
     # Guardrails & PII checks
     guardrails_enabled: bool = field(default_factory=lambda: _bool("GUARDRAILS_ENABLED", True))
     guardrails_pii_mode: str = field(default_factory=lambda: os.getenv("GUARDRAILS_PII_MODE", "redact").strip().lower())
-    guardrails_max_query_chars: int = field(default_factory=lambda: int(os.getenv("GUARDRAILS_MAX_QUERY_CHARS", "2000")))
+    guardrails_max_query_chars: int = field(default_factory=lambda: int(os.getenv("GUARDRAILS_MAX_QUERY_CHARS", "200")))
+    max_retrieved_posts: int = field(default_factory=lambda: int(os.getenv("MAX_RETRIEVED_POSTS", "10")))
 
     # Provider-agnostic observability ("auto", "local", "none", "langfuse", or a registered custom backend).
     # By default, per-prompt PII-redacted guardrail traces are recorded locally to JSONL and also sent to

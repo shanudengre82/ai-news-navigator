@@ -13,8 +13,9 @@ from typing import Callable, Iterable
 
 from ai_news.text import tokenize
 
-MAX_QUERY_CHARS = 2000
+MAX_QUERY_CHARS = 200
 MAX_DRAFT_CHARS = 5000
+MAX_RETRIEVED_POSTS = 10
 
 # ------------------------------------------------------------------ Guardrail Registry & Descriptions
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ GUARDRAIL_CATALOG: tuple[GuardrailSpec, ...] = (
         stage="Input",
         action="block",
         description=(
-            "Rejects empty prompts, enforces maximum character limits (2,000 chars for Ask, 5,000 for Post), "
+            "Rejects empty prompts, enforces maximum character limits (200 chars for Ask, 5,000 for Post), "
             "and strips invisible zero-width or null-byte obfuscation characters before downstream checks."
         ),
     ),
@@ -202,6 +203,17 @@ GUARDRAIL_CATALOG: tuple[GuardrailSpec, ...] = (
             "Prevents the research assistant from providing personal medical diagnoses/prescriptions, "
             "legal representation, or personalized financial/investment advice while allowing AI research "
             "queries in healthcare, law, and finance."
+        ),
+    ),
+    GuardrailSpec(
+        id="retrieval_budget",
+        name="Retrieval Budget Cap",
+        pillar="Operational",
+        stage="Context",
+        action="sanitize",
+        description=(
+            "Caps the Ask pipeline to at most 10 retrieved candidates per pass and at most 10 returned "
+            "references, preventing overly extensive queries and keeping reranking fast on large corpora."
         ),
     ),
     GuardrailSpec(

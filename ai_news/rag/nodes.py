@@ -13,7 +13,13 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
 from ai_news.fetchers.common import parse_iso
-from ai_news.guardrails import MAX_QUERY_CHARS, check_input, check_output, sanitize_document_with_stats
+from ai_news.guardrails import (
+    MAX_QUERY_CHARS,
+    MAX_RETRIEVED_POSTS,
+    check_input,
+    check_output,
+    sanitize_document_with_stats,
+)
 from ai_news.rag import prompts
 from ai_news.rag.state import Candidate, GraphState
 from ai_news.schema import NewsItem
@@ -144,6 +150,7 @@ class RagNodes:
                  live_search: Callable[[str], list[NewsItem]] | None = None,
                  guardrails_enabled: bool = True, pii_mode: str = "redact",
                  max_query_chars: int = MAX_QUERY_CHARS,
+                 max_retrieved: int | None = None,
                  fast_analyze: bool = False,
                  grade_top: int | None = None,
                  grade_skip_threshold: float = 0.75):
@@ -154,9 +161,13 @@ class RagNodes:
         self.guardrails_enabled = guardrails_enabled
         self.pii_mode = pii_mode
         self.max_query_chars = max_query_chars
+        self.max_retrieved = max_retrieved  # None -> MAX_RETRIEVED_POSTS (10)
         self.fast_analyze = fast_analyze
         self.grade_top = grade_top  # None -> read module GRADE_TOP dynamically (supports monkeypatch in tests)
         self.grade_skip_threshold = grade_skip_threshold
+
+    def _max_retrieved(self) -> int:
+        return MAX_RETRIEVED_POSTS if self.max_retrieved is None else max(1, int(self.max_retrieved))
 
     def _grade_top(self) -> int:
         return GRADE_TOP if self.grade_top is None else max(1, int(self.grade_top))
@@ -258,10 +269,11 @@ class RagNodes:
         # A date window from the LLM can be too strict; fall back to no window rather than nothing.
         if not fused and days and not (state.get("filters") or {}).get("days"):
             return self.retrieve({**state, "days": None})
-        top = sorted(fused, key=fused.get, reverse=True)[:MAX_POOL]
+        cap = min(MAX_POOL, self._max_retrieved())
+        top = sorted(fused, key=fused.get, reverse=True)[:cap]
         cands = [to_candidate(items[i], fused[i]) for i in top]
         return {"candidates": cands,
-                "trace": [f"**Retrieve** (BM25 + FAISS, RRF) → {len(cands)} candidates"]}
+                "trace": [f"**Retrieve** (BM25 + FAISS, RRF, cap {cap}) → {len(cands)} candidates"]}
 
     def _stored_vectors(self, cands: list[Candidate]) -> dict[str, Any]:
         """Fetch already-indexed embeddings from CorpusStore without re-embedding."""
@@ -432,7 +444,7 @@ class RagNodes:
                    for c in spare[:MIN_RESULTS - len(refs)]]
             n_pad = len(pad)
             refs += pad
-        refs = [{**c, "summary": c["summary"][:700]} for c in refs]
+        refs = [{**c, "summary": c["summary"][:700]} for c in refs[:self._max_retrieved()]]
         if not refs:
             return {"answer": "I couldn't find anything in the corpus or on arXiv for this request. "
                               "Try broader terms.",
@@ -474,7 +486,16 @@ class RagNodes:
             "status": "sanitized" if docs_san else "passed",
             "detail": f"{docs_san} doc(s) neutralized" if docs_san else "clean",
         }
-        all_checks = list(state.get("guardrail_checks") or []) + [ctx_check] + [c.to_dict() for c in res.checks]
+        cap = self._max_retrieved()
+        budget_check = {
+            "id": "retrieval_budget",
+            "name": "Retrieval Budget Cap",
+            "pillar": "Operational",
+            "stage": "Context",
+            "status": "passed",
+            "detail": f"{len(refs)}/{cap} posts max",
+        }
+        all_checks = list(state.get("guardrail_checks") or []) + [budget_check, ctx_check] + [c.to_dict() for c in res.checks]
         meta = {
             "valid_citations": res.valid_citations,
             "invalid_citations": res.invalid_citations,

@@ -54,6 +54,7 @@ graph = build_graph(RagNodes(
     guardrails_enabled=settings.guardrails_enabled,
     pii_mode=settings.guardrails_pii_mode,
     max_query_chars=settings.guardrails_max_query_chars,
+    max_retrieved=settings.max_retrieved_posts,
     fast_analyze=settings.fast_analyze,
     grade_top=settings.grade_top,
     grade_skip_threshold=settings.grade_skip_threshold,
