@@ -40,7 +40,7 @@ EXAMPLES = [
     "What's new in AI agents that use tools and browse the web?",
 ]
 ABOUT_MD = Path(__file__).with_name("about.md").read_text(encoding="utf-8")
-ASK_PLACEHOLDER = "What do you want to read about?"
+ASK_PLACEHOLDER = "What do you want to read about? (max 200 chars)"
 ASK_EMPTY = ("The assistant searches the collection, keeps only what is relevant, "
              "and gives you a short reading list with the reason for each pick.")
 

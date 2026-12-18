@@ -96,6 +96,21 @@ def test_input_guardrail_blocks_prompt_injection_without_calling_llm(store):
     assert [t.split("**")[1] for t in out["trace"]] == ["Input guardrail"]
 
 
+def test_retrieval_and_references_capped_at_ten_posts(tmp_path):
+    from langchain_core.embeddings import DeterministicFakeEmbedding
+
+    from ai_news.store import CorpusStore
+
+    big_store = CorpusStore(tmp_path, DeterministicFakeEmbedding(size=32))
+    big_store.add([make_item(f"Transformer scaling paper {i}", "Scaling laws for transformer language models.", age_days=i)
+                   for i in range(25)])
+    llm = FakeListChatModel(responses=[analyze(["transformer scaling"]), grade(6, {1, 2, 3}), "Summary [1]."])
+    out = build_graph(RagNodes(llm, big_store)).invoke({"question": "transformer scaling"})
+    assert len(out["candidates"]) <= 10
+    assert len(out["references"]) <= 10
+    assert any(c["id"] == "retrieval_budget" for c in out["guardrail_checks"])
+
+
 def test_input_guardrail_redacts_pii_and_output_guardrail_strips_bad_citations(store):
     seen_prompts: list[str] = []
 
