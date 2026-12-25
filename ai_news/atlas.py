@@ -20,7 +20,7 @@ import faiss
 import numpy as np
 
 from ai_news.fetchers.common import parse_iso
-from ai_news.schema import NewsItem
+from ai_news.schema import NewsItem, make_id
 from ai_news.store import CorpusStore
 from ai_news.text import tokenize
 
@@ -263,6 +263,61 @@ def topic_of(store: CorpusStore) -> dict[str, tuple[str, int | None]]:
            if 0 <= p["g"] < len(topics)}
     with _cache_lock:
         _topic_cache[key] = (version, out)
+    return out
+
+
+_near_cache: dict[int, tuple[float, list[str], np.ndarray, dict]] = {}
+GHOST_NEIGHBOURS = 3
+MAX_EMBED = 20  # references embedded per call at most; the rest are simply not drawn
+
+
+def _map_index(store: CorpusStore) -> tuple[list[str], np.ndarray, dict]:
+    """(urls, unit vectors, found) for the papers on the map; `found` remembers earlier lookups."""
+    data = research_map(store)
+    key, built = id(store), float(data.get("built_at", 0.0))
+    with _cache_lock:
+        hit = _near_cache.get(key)
+        if hit and hit[0] == built:
+            return hit[1:]
+    with store._lock:  # the map is cached for a week, so some of its papers may have left the store
+        urls = [p["u"] for p in data.get("papers", []) if make_id(p["u"]) in store.items]
+        x = store.vectors.get([make_id(u) for u in urls])
+    x = x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12) if len(x) else x
+    found: dict[str, list[str]] = {}
+    with _cache_lock:
+        _near_cache[key] = (built, urls, x, found)
+    return urls, x, found
+
+
+def locate_refs(store: CorpusStore, refs: list[dict]) -> list[dict | None]:
+    """Where each reference sits on the map: {"u"} when it is a point there, else what the page needs to draw a
+    temporary point beside its nearest papers (blog posts, live arXiv finds, papers past the map's cap)."""
+    on_map = topic_of(store)
+    urls, x, found = _map_index(store)
+    missing = [c for c in refs if c["url"] not in on_map and c["url"] not in found] if len(x) else []
+    if missing:
+        with store._lock:
+            known = [c for c in missing if c.get("id") in store.items]
+            vecs = list(store.vectors.get([c["id"] for c in known]))
+        new = [c for c in missing if c not in known][:MAX_EMBED]
+        if new:
+            try:
+                vecs += list(store.embeddings.embed_documents([f"{c['title']}\n{c.get('summary', '')}" for c in new]))
+            except Exception as e:
+                log.warning("could not place %d references on the map: %s", len(new), e)
+                new = []
+        for c, v in zip(known + new, vecs):
+            best = np.argsort(-(x @ np.asarray(v, dtype="float32")))[:GHOST_NEIGHBOURS]
+            found[c["url"]] = [urls[i] for i in best]
+    out: list[dict | None] = []
+    for c in refs:
+        if c["url"] in on_map:
+            out.append({"u": c["url"]})
+        elif found.get(c["url"]):
+            out.append({"u": c["url"], "t": c["title"], "s": c["source"], "d": c["published"][:10],
+                        "v": c.get("upvotes", 0), "near": found[c["url"]]})
+        else:
+            out.append(None)
     return out
 
 

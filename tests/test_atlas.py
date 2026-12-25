@@ -163,9 +163,8 @@ def test_theme_menu_and_css(store):
     # Sources status dot must be scoped so it does not shrink topic chip buttons (.nv-topics button.nv-dot)
     assert ".nv-sources .nv-dot {" in ui.CSS
     assert "\n.nv-dot {" not in ui.CSS
-    # Third panel swaps landing info (.nv-idle) for assistant steps (.nv-steps) when asked
-    assert ".nv-desk:not(.nv-asked) :is(.nv-steps, .nv-refine, .nv-reset)" in ui.CSS
-    assert ".nv-desk.nv-asked .nv-idle" in ui.CSS
+    # The map is never hidden by CSS any more: the chat only changes what it lights
+    assert "nv-off" not in ui.CSS and "nv-asked" not in ui.CSS and ".nv-map-num" in ui.CSS
 
 
 def test_map_payload_html_roundtrips_json():

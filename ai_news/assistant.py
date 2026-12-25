@@ -10,14 +10,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Iterable, Iterator
 
+from ai_news.chat_view import WORKING
 from ai_news.observability import RagTracer, build_guardrail_report
+from ai_news.session import Limits, add_turn
 from ai_news.store import CorpusStore
-from ai_news.ui import REF_PAGE, answer_md, references_html, sieve_html
+from ai_news.ui import (REF_PAGE, STEP_LABEL, STEP_NOTE, answer_md, chat_screen, references_html, sieve_html)
 
 log = logging.getLogger(__name__)
-
-WORKING = "Reading your question…"
-
 
 def message_text(content: Any) -> str:
     """Plain text of a Gradio chat message's content (Gradio 6 may send a list of content blocks)."""
@@ -44,7 +43,8 @@ def step_of(node: str, delta: dict) -> dict:
     return step
 
 
-def run_events(graph, store: CorpusStore, question: str, history: list[str], filters: dict) -> Iterator[dict]:
+def run_events(graph, store: CorpusStore, question: str, history: list[str], filters: dict, memory: str = "",
+               pinned: list[dict] | None = None, session_info: dict | None = None) -> Iterator[dict]:
     """Events: {"total", "steps", "trace"} per graph node, then a final one with "answer" + "references"
     (or "error"). Steps carry real counts from the graph state, for the sieve visualization."""
     trace: list[str] = []
@@ -53,9 +53,11 @@ def run_events(graph, store: CorpusStore, question: str, history: list[str], fil
     try:
         store.reload_if_stale()
         total = len(store.items)
-        state = {"question": question, "history": history, "filters": filters}
+        state = {"question": question, "history": history, "filters": filters, "memory": memory,
+                 "pinned": pinned or [], "session_info": session_info or {}}
         final: dict = dict(state)
-        with RagTracer(question, corpus_size=total, filters=filters, history_len=len(history)) as tracer:
+        with RagTracer(question, corpus_size=total, filters=filters, history_len=len(history),
+                       session_info=session_info) as tracer:
             cbs = tracer.langchain_callbacks()
             stream_kwargs: dict[str, Any] = {"stream_mode": "updates"}
             if cbs:
@@ -92,20 +94,6 @@ def error_message(err: str) -> str:
             f"Details: `{err}`")
 
 
-def _earlier(history: list) -> list[tuple[str, str]]:
-    """(question, answer) pairs from the conversation state."""
-    pairs, q = [], None
-    for m in history or []:
-        if not isinstance(m, dict):
-            continue
-        if m.get("role") == "user":
-            q = message_text(m.get("content"))
-        elif m.get("role") == "assistant" and q is not None:
-            pairs.append((q, message_text(m.get("content"))))
-            q = None
-    return pairs
-
-
 def summary_note(refs: list, summarized: int) -> str:
     if not refs:
         return ""
@@ -114,28 +102,56 @@ def summary_note(refs: list, summarized: int) -> str:
     return f"Summary of the {summarized} most relevant of {len(refs):,} references"
 
 
-def render(events: Iterable[dict], history: list, question: str, view: dict | None = None) -> Iterator[tuple]:
-    """Turn assistant events into the UI outputs: (summary_md, references_html, steps_html, cleared_textbox,
-    conversation_state, results_state, shown_state). `view` holds the list's sort and filters."""
-    view = view or {}
-    earlier = _earlier(history)
-    base = list(history or []) + [{"role": "user", "content": question}]
+def progress_text(steps: list[dict]) -> str:
+    """One line on what is happening now, for the answer bubble while the assistant works."""
+    if not steps:
+        return f"*{WORKING}*"
+    st = steps[-1]
+    note = STEP_NOTE.get(st["node"])
+    if note:
+        return f"*{note}…*"
+    count = f": {st['count']:,}" if st.get("count") is not None else ""
+    return f"*{STEP_LABEL.get(st['node'], st['node'])}{count}…*"
 
-    def out(body: str, steps: str, final: bool = False, refs: list | None = None, summarized: int = 0) -> tuple:
-        conv = base + [{"role": "assistant", "content": body}] if final else list(history or [])
+
+def render(events: Iterable[dict], question: str, view: dict | None = None) -> Iterator[tuple]:
+    """One question without a chat, for the API and MCP tool: (summary_md, references_html, steps_html, "")."""
+    view = view or {}
+
+    def out(body: str, steps: str, refs: list | None = None, summarized: int = 0) -> tuple:
         refs = refs or []
-        return (answer_md(question, body, earlier, summary_note(refs, summarized)),
-                references_html(refs, shown=REF_PAGE, summarized=summarized, **view), steps, "", conv,
-                {"refs": refs, "summarized": summarized}, REF_PAGE)
+        return (answer_md(question, body, summary_note(refs, summarized)),
+                references_html(refs, shown=REF_PAGE, summarized=summarized, **view), steps, "")
 
     yield out(f"_{WORKING}_", sieve_html(0, []))
     for ev in events:
         total, steps, trace = ev.get("total", 0), ev.get("steps", []), ev.get("trace", [])
         if "error" in ev:
-            yield out(error_message(ev["error"]), sieve_html(total, steps, trace), final=True)
+            yield out(error_message(ev["error"]), sieve_html(total, steps, trace))
             return
         if "answer" in ev:
             yield out(ev["answer"], sieve_html(total, steps, trace, guardrail_report=ev.get("guardrail_report")),
-                      final=True, refs=ev["references"], summarized=ev.get("summarized", 0))
+                      refs=ev["references"], summarized=ev.get("summarized", 0))
             return
         yield out("_Working through the collection…_", sieve_html(total, steps, trace, working=True))
+
+
+def render_chat(events: Iterable[dict], session: dict, question: str, limits: Limits, locate) -> Iterator[tuple]:
+    """Turn assistant events into the chat page's outputs (see ui.chat_screen). The turn joins the session only
+    with its final answer; a failed run leaves the session as it was and puts the question back in the box."""
+    yield chat_screen(session, limits, locate, pending=question, reply=progress_text([]), sieve=sieve_html(0, []))
+    for ev in events:
+        total, steps, trace = ev.get("total", 0), ev.get("steps", []), ev.get("trace", [])
+        if "error" in ev:
+            yield chat_screen(session, limits, locate, pending=question, reply=error_message(ev["error"]),
+                              sieve=sieve_html(total, steps, trace), box=question)
+            return
+        if "answer" in ev:
+            report = ev.get("guardrail_report") or {}
+            done = add_turn(session, question, ev["answer"], ev["references"], ev.get("summarized", 0),
+                            blocked=report.get("allowed") is False)
+            yield chat_screen(done, limits, locate, box="",
+                              sieve=sieve_html(total, steps, trace, guardrail_report=report))
+            return
+        yield chat_screen(session, limits, locate, pending=question, reply=progress_text(steps),
+                          sieve=sieve_html(total, steps, trace, working=True))

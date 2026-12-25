@@ -89,16 +89,39 @@ flowchart TD
    marked "Low match" under a warning, so a weak result is never presented as a strong one.
    The list is built straight from the collection, so its titles and links can't be made up.
 
-On the Ask tab your question and the list's filters sit on the left, the results in the center and the
-assistant's steps on the right. The steps panel (the "sieve") shows the real count at each step. Sort and
+The Ask tab is a chat, with the map of the papers beside it (under it on a phone). An empty chat offers one example
+question, a different one each time; the "Examples" button next to "New chat" opens them all. The list under the map belongs to the latest answer, or
+to any earlier answer you click. "How this answer was found" opens the "sieve", with the real count at each step. Sort and
 filter the references afterwards (relevance, newest, oldest, most upvoted; type, date, source) without
 asking again; the [n] numbers stay attached to their items.
 
+### Chats, and why they end
+
+A chat is limited to 12 questions (or about 6,000 tokens, if the answers run long). The meter above it counts them,
+warns when 3 are left, and then the input gives way to two choices: start fresh, or continue in a new chat that
+brings along only your last question and its three main papers. Three separate limits keep growth in check:
+
+- **What the model reads.** Earlier turns reach it as a memory of at most 900 tokens, however long the chat: the last
+  two turns in short form and one line for each older one. The code builds it without an LLM, so it costs no GPU time
+  and cannot make anything up.
+- **The chat.** The limit is checked on the server before any search or model runs, so a full chat costs nothing.
+- **Your browser.** Past chats are saved only there: up to 40 of them or 2.5 MB, oldest dropped first.
+
+Every follow-up goes through the whole pipeline and all its checks again. The LLM first rewrites it to stand on its
+own ("how does the second one compare?" names the paper), and every later step works on that. The previous answer's
+main papers get a place among the 10 candidates and are reranked and judged like the rest. The memory is context,
+never a source: an answer can cite only what this question found. Blocked prompts are never remembered, and a saved
+chat is screened again when you reopen it, because it comes from your browser.
+
 ### The landing page and the research map
 
-Before you ask anything, the center of the Ask tab opens on a 3D map of the papers, with the collection's size
-underneath. Above the assistant's steps on the right, a chart of new papers per day covers the last 14 days,
-with this week's count compared with the week before. The chart stays there while answers are shown.
+The Ask tab opens on the chat and a 3D map of the papers. Until your first question, a chart under the map shows the
+new papers per day over the last 14 days, with this week's count compared with the week before.
+
+The map follows the chat. Each answer lights up and numbers its references and moves the view to them; papers from
+earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map. A
+reference the map does not hold, such as a blog post or a live arXiv find, gets a temporary point with a dashed
+number beside the papers closest to it in meaning.
 
 The map follows Andrej Karpathy's "LLM wiki" idea, where notes link to the concept pages they belong to and to
 one another, as in Obsidian's graph view. Here the collection builds the wiki itself, with no LLM and no extra
@@ -120,7 +143,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
-| **Gradio** | A Python library for building web apps around ML models | Builds the whole interface: the tabs, the three-pane Ask desk, the reference list with its sort and filters, and the sieve. `gr.State` keeps the conversation per visitor without exposing it in the public API. Theme and CSS give the custom look. | `ai_news/ui.py`, `app.py` |
+| **Gradio** | A Python library for building web apps around ML models | Builds the whole interface: the tabs, the chat (`gr.Chatbot`) with its map, the reference list with its sort and filters, and the sieve. `gr.State` keeps the conversation per visitor without exposing it in the public API. Theme and CSS give the custom look. | `ai_news/ui.py`, `app.py` |
 | **Gradio MCP server** + **`mcp`** | Model Context Protocol support built into Gradio; `mcp` is the protocol library it needs | Exposes the search and assistant functions as tools that other AI agents, such as Claude or Cursor, can call. The tool descriptions come from the functions' docstrings. | `app.py` (`mcp_server=True`) |
 | **Google Fonts** (Newsreader, Hanken Grotesk) | Free web fonts | Newsreader, a serif made for screen reading, is used for titles, summaries and references. Hanken Grotesk is used for controls and metadata. | `ai_news/ui.py` |
 | **3d-force-graph** (with **three.js**) | A WebGL library for interactive 3D force-directed graphs, built on three.js | Draws the research map: the orbit camera, fly-to animations, hover labels and the force layout. It loads from the jsDelivr CDN at a pinned version, so it is not a Python dependency. The page fetches the map data once through a Gradio server function, so the data is not part of the public API. | `ai_news/ui.py` (`MAP_JS`) |
@@ -186,6 +209,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
 | **Guardrails & PII checker** | Our own deterministic, dependency-free safety layer | Runs on every Ask and Post-rewrite boundary. Detects and redacts PII/secrets (emails, phone numbers, SSNs, Luhn-validated credit cards, IPv4s, API keys/JWTs) before text reaches the LLM or traces; blocks prompt-injection overrides and unsafe requests while allowing AI-safety research queries; sanitizes scraped abstracts against indirect prompt injection; and validates inline `[n]` citations and URLs on output. | `ai_news/guardrails.py`, `ai_news/rag/nodes.py`, `app.py` |
+| **Chat sessions** | Our own code, no dependencies | Counts questions and estimated tokens, decides when to warn and when to stop, builds the fixed-size memory for the model, and picks what a new chat may carry over. | `ai_news/session.py`, `ai_news/chat_view.py`, `ai_news/history.py` |
 | **Provider-agnostic observability** (optional **Langfuse**) | Pluggable tracing and RAG evaluation interface (`ObservabilityBackend`) | Completely skipped with zero overhead or imports when unconfigured (e.g. when `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` are missing or `OBSERVABILITY_BACKEND=none`). When enabled (optional `pip install "langfuse>=3.0"` or a custom registered backend), captures PII-redacted node snapshots, LangChain generations, and automated retrieval/answer quality scores (`retrieval_*`, `answer_*`, `guardrail_*`). | `ai_news/observability.py`, `ai_news/assistant.py`, `app.py` |
 
 ### Quality checks
@@ -193,6 +217,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
 | **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
+| **Scripted dev app** | The real app with a made-up corpus and canned model replies | `scripts/dev_app.py` runs the whole interface with no downloads or GPU. The chat tests use it to check the limits, the follow-ups and the map's focus end to end. | `scripts/dev_app.py`, `tests/test_chat.py` |
 | **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: status, search and a full assistant answer. | `scripts/smoke_test.py` |
 | **Playwright** | Browser automation (development only, not deployed) | Took screenshots at desktop and phone sizes in light and dark mode while the interface was being designed. | (local tooling) |
 

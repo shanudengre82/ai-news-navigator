@@ -20,14 +20,18 @@ from ai_news.rag.graph import build_graph  # noqa: E402
 from ai_news.rag.nodes import RagNodes  # noqa: E402
 from ai_news.store import CorpusStore  # noqa: E402
 from ai_news import scheduler  # noqa: E402
-from ai_news.assistant import message_text, render, run_events  # noqa: E402
-from ai_news.atlas import research_map  # noqa: E402
+from ai_news.assistant import render, render_chat, run_events  # noqa: E402
+from ai_news.atlas import locate_refs, research_map  # noqa: E402
 from ai_news.cache import QueryCache  # noqa: E402
-from ai_news.guardrails import MAX_DRAFT_CHARS, check_input, check_output, redact_pii  # noqa: E402
-from ai_news.observability import trace_cached_ask, trace_polish_run  # noqa: E402
+from ai_news.guardrails import MAX_DRAFT_CHARS, check_input, check_output, check_result, redact_pii  # noqa: E402
+from ai_news.observability import trace_cached_ask, trace_polish_run, trace_session_full  # noqa: E402
 from ai_news.post import keep_links  # noqa: E402
 from ai_news.rag.prompts import POLISH  # noqa: E402
-from ai_news.ui import CSS, FIT_JS, FONTS_HEAD, REF_PAGE, STEPS_EMPTY, THEME_JS, build_ui, theme  # noqa: E402
+from ai_news.rag.nodes import to_candidate  # noqa: E402
+from ai_news.session import (Limits, as_session, build_memory, est_tokens, pinned_refs, questions,  # noqa: E402
+                             usage)
+from ai_news.ui import (CITE_JS, CSS, FIT_JS, FONTS_HEAD, STEPS_EMPTY, THEME_JS, build_ui, chat_screen,  # noqa: E402
+                        theme)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -61,6 +65,8 @@ graph = build_graph(RagNodes(
 ))
 query_cache = QueryCache(maxsize=settings.query_cache_size, ttl_seconds=settings.map_refresh_days * 86400.0)
 
+LIMITS = Limits(settings.chat_max_turns, settings.chat_max_tokens, settings.chat_warn_at, settings.chat_memory_tokens)
+
 sources_cfg = load_sources(settings.sources_file)
 SOURCE_NAMES = (["arXiv"] if sources_cfg.get("arxiv", {}).get("enabled") else []) + \
                (["HF Daily Papers"] if sources_cfg.get("hf_daily_papers", {}).get("enabled") else []) + \
@@ -79,9 +85,10 @@ def run_refresh() -> str:
 
 
 @spaces.GPU(duration=60)  # ZeroGPU reserves ~1.5x this from the visitor's daily quota
-def _assistant_gpu(question: str, history_texts: list[str], filters: dict):
+def _assistant_gpu(question: str, filters: dict, chat: dict):
     """Runs in the ZeroGPU worker: yields plain dicts (picklable) and reports errors as events."""
-    yield from run_events(graph, store, question, history_texts, filters)
+    yield from run_events(graph, store, question, chat.get("history", []), filters, memory=chat.get("memory", ""),
+                          pinned=chat.get("pinned"), session_info=chat.get("info"))
 
 
 def _guarded(events):
@@ -93,9 +100,11 @@ def _guarded(events):
         yield {"error": f"{type(e).__name__}: {e}"[:500]}
 
 
-def _cached_or_gpu(question: str, history_texts: list[str], filters: dict):
-    """Serve repeat single-turn queries from LRU cache without acquiring a ZeroGPU slot."""
-    can_cache = not history_texts and not redact_pii(question).had_pii
+def _cached_or_gpu(question: str, filters: dict, chat: dict | None = None):
+    """Serve repeat first questions from the LRU cache without acquiring a ZeroGPU slot. Follow-ups depend on
+    their conversation, so they are never cached."""
+    chat = chat or {}
+    can_cache = not chat.get("memory") and not redact_pii(question).had_pii
     key = QueryCache.make_key(question, filters, corpus_tag=store.meta.get("last_refresh") or store.version)
     if can_cache:
         hit = query_cache.get(key)
@@ -104,37 +113,72 @@ def _cached_or_gpu(question: str, history_texts: list[str], filters: dict):
             rep = {**(hit.get("guardrail_report") or {}), "cached": True}
             yield {**hit, "guardrail_report": rep}
             return
-    for ev in _guarded(_assistant_gpu(question, history_texts, filters)):
+    for ev in _guarded(_assistant_gpu(question, filters, chat)):
         if can_cache and "answer" in ev and ev.get("references"):
             query_cache.put(key, ev)
         yield ev
 
 
-def research_assistant(message: str, history: list, sources: list[str], source_type: str, window: str,
-                       sort: str = "relevance"):
+def _pinned(session: dict) -> list[dict]:
+    """The last answer's main papers. A saved chat comes back from the browser, so its papers are read from the
+    collection again by id instead of being trusted."""
+    refs = pinned_refs(session)
+    if not session.get("restored"):
+        return refs
+    with store._lock:
+        return [to_candidate(store.items[c["id"]]) for c in refs if c.get("id") in store.items]
+
+
+def _locate(refs: list[dict]) -> list[dict | None]:
+    try:
+        return locate_refs(store, refs)
+    except Exception:  # the map is a companion to the answer: never lose the answer over it
+        log.exception("could not place the references on the map")
+        return [None] * len(refs)
+
+
+def chat_turn(message: str, session: dict):
+    """One question in a chat. The session limit is checked here, before any search or model runs."""
+    session = as_session(session)
+    question = (message or "").strip()
+    if not question:
+        yield chat_screen(session, LIMITS, _locate, box="")
+        return
+    use = usage(session, LIMITS)
+    info = {"id": session["id"], "turn": use.turns + 1, "max_turns": use.max_turns, "tokens": use.tokens}
+    if use.level == "full":
+        check = check_result("session_budget", "blocked", f"{use.turns} questions, {use.tokens:,} tokens").to_dict()
+        trace_session_full(question, {"allowed": False, "blocked_reason": "session full",
+                                      "input_flags": ["session_full"], "checks": [check]}, info)
+        yield chat_screen(session, LIMITS, _locate, box="")
+        return
+    memory = build_memory(session, LIMITS)
+    chat = {"history": questions(session), "memory": memory, "pinned": _pinned(session),
+            "info": {**info, "memory_tokens": est_tokens(memory)}}
+    yield from render_chat(_cached_or_gpu(question, {}, chat), session, question, LIMITS, _locate)
+
+
+def research_assistant(message: str, sources: list[str], source_type: str, window: str,
+                       sort: str = "relevance") -> tuple[str, str, str, str]:
     """Ask the AI research assistant. It searches the corpus (hybrid BM25 + vectors), keeps every item a
     cross-encoder finds relevant, has an LLM review and summarize the best ones, rewrites the query or searches
     arXiv live if needed, and returns a cited summary followed by every matching reference.
 
     Args:
         message: the research question
-        history: (internal, from gr.State — not part of the public API) previous chat messages
         sources: only list references from these sources (empty = all); does not narrow the search
         source_type: "any", "paper" or "blog"; only narrows the reference list
         window: only list references from this window, e.g. "Any time", "Last week", "Last month"
         sort: order of the reference list: "relevance", "date", "oldest" or "upvotes"
     """
-    history = history if isinstance(history, list) else []
     if not message or not message.strip():
         yield ("Type a question first, for example: *recent work on speculative decoding*.", "", STEPS_EMPTY,
-               "", history, {}, REF_PAGE)
+               "")
         return
-    history_texts = [message_text(m.get("content")) for m in (history or [])
-                     if isinstance(m, dict) and m.get("role") == "user"]
     # Filters narrow the list afterwards (see ui.refine), not the search: it finds everything that matches.
     view = {"sort": sort or "relevance", "source_type": source_type or "any", "window": window or "Any time",
             "sources": sources or None}
-    yield from render(_cached_or_gpu(message, history_texts, {}), history, message, view)
+    yield from render(_cached_or_gpu(message, {}), message, view)
 
 
 @spaces.GPU(duration=45)
@@ -196,7 +240,7 @@ def polish_post(draft: str) -> tuple[str, str]:
 
 
 demo = build_ui(store, SOURCE_NAMES, research_assistant, run_refresh, pull_mode=settings.refresh_mode == "pull",
-                polish_fn=polish_post)
+                polish_fn=polish_post, chat_fn=chat_turn, limits=LIMITS, locate=_locate)
 
 if settings.refresh_hours > 0:
     scheduler.start(run_refresh, settings.refresh_hours,
@@ -206,6 +250,6 @@ log.info("refresh mode: %s, every %s h", settings.refresh_mode, settings.refresh
 if __name__ == "__main__":
     # THEME_JS first: applies the saved colour theme before the page paints. FIT_JS: lets the page scroll
     # inside the Spaces iframe.
-    head = f"<script>{THEME_JS}</script>{FONTS_HEAD}<script>{FIT_JS}</script>"
+    head = f"<script>{THEME_JS}</script>{FONTS_HEAD}<script>{FIT_JS}</script><script>{CITE_JS}</script>"
     demo.queue(default_concurrency_limit=2).launch(theme=theme(), css=CSS, head=head, mcp_server=True,
                                                    show_error=True)
