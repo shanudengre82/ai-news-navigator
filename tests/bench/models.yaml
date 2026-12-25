@@ -1,0 +1,128 @@
+# Shortlist of Hugging Face models to try for each pipeline step. Add your own entries freely.
+#
+# Fields:
+#   id            Hugging Face repo id (what you would set in the Space)
+#   params_m      parameters in millions (from the Hub)
+#   license       as declared on the Hub
+#   baseline      what production uses today ("space", or "local" for the non-Space default)
+#   gated         true if you must accept terms on the Hub first
+#   query_prompt / doc_prompt   text the embedding model expects before queries / documents
+#   ollama        Ollama tag used to run a generator locally
+#   published     score from a public benchmark, for orientation only
+#   note          anything worth knowing before choosing it
+#
+# Reranker scores: mean MTEB(eng, v2) Retrieval NDCG@10, https://huggingface.co/blog/ettin-reranker
+
+embed:
+  - id: BAAI/bge-small-en-v1.5
+    params_m: 33
+    license: mit
+    baseline: space
+    query_prompt: "Represent this sentence for searching relevant passages: "
+  - id: Snowflake/snowflake-arctic-embed-s
+    params_m: 33
+    license: apache-2.0
+    query_prompt: "Represent this sentence for searching relevant passages: "
+    note: Same size and vector length (384) as the baseline.
+  - id: ibm-granite/granite-embedding-small-english-r2
+    params_m: 48
+    license: apache-2.0
+    note: ModernBERT-based; reads much longer texts than the baseline.
+  - id: Alibaba-NLP/gte-modernbert-base
+    params_m: 149
+    license: apache-2.0
+    note: About 4x the baseline's compute, which matters for CPU refreshes.
+  - id: Qwen/Qwen3-Embedding-0.6B
+    params_m: 596
+    license: apache-2.0
+    query_prompt: "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
+    note: Strong, but slow on CPU. A full corpus re-embed would need a GPU.
+  - id: google/embeddinggemma-300m
+    params_m: 303
+    license: gemma
+    gated: true
+    query_prompt: "task: search result | query: "
+    doc_prompt: "title: none | text: "
+    note: Accept the licence on the Hub and set HF_TOKEN first.
+
+rerank:
+  - id: BAAI/bge-reranker-base
+    params_m: 278
+    license: mit
+    baseline: space
+    published: 0.489
+    note: Stage 1 today.
+  - id: cross-encoder/ms-marco-MiniLM-L-6-v2
+    params_m: 23
+    license: apache-2.0
+    baseline: space
+    published: 0.508
+    note: Stage 2 today on the Space (CPU).
+  - id: BAAI/bge-reranker-v2-m3
+    params_m: 568
+    license: apache-2.0
+    baseline: local
+    published: 0.553
+    note: Stage 2 today when running outside the Space.
+  - id: cross-encoder/ettin-reranker-17m-v1
+    params_m: 18
+    license: apache-2.0
+    published: 0.558
+    note: "Small enough for CPU. Its scores bunch above 0.98 in this app, so MIN_RELEVANCE and GRADE_SKIP_THRESHOLD stop working unless retuned."
+  - id: cross-encoder/ettin-reranker-32m-v1
+    params_m: 33
+    license: apache-2.0
+    published: 0.578
+    note: "Small enough for CPU. Its scores bunch above 0.98 in this app, so MIN_RELEVANCE and GRADE_SKIP_THRESHOLD stop working unless retuned."
+  - id: cross-encoder/ettin-reranker-68m-v1
+    params_m: 69
+    license: apache-2.0
+    published: 0.592
+    note: "Scores probably bunch near 1 like the smaller Ettin models; check the suggested thresholds."
+  - id: cross-encoder/ettin-reranker-150m-v1
+    params_m: 151
+    license: apache-2.0
+    published: 0.599
+    note: "See the 68m model."
+  - id: Alibaba-NLP/gte-reranker-modernbert-base
+    params_m: 150
+    license: apache-2.0
+    published: 0.584
+
+generate:
+  - id: Qwen/Qwen2.5-7B-Instruct
+    params_m: 7616
+    license: apache-2.0
+    baseline: space
+    ollama: "qwen2.5:7b"
+  - id: Qwen/Qwen3.5-4B
+    params_m: 4660
+    license: apache-2.0
+    ollama: "qwen3.5:4b"
+    note: Thinking model; the bench turns thinking off, and the Space would have to as well.
+  - id: Qwen/Qwen3.5-2B
+    params_m: 2274
+    license: apache-2.0
+    ollama: "qwen3.5:2b"
+    note: Thinking model; see Qwen3.5-4B.
+  - id: ibm-granite/granite-4.2-3b
+    params_m: 3660
+    license: apache-2.0
+    ollama: "granite4.2:3b"
+  - id: mistralai/Ministral-3-3B-Instruct-2512
+    params_m: 3849
+    license: apache-2.0
+    ollama: "ministral-3:3b"
+  - id: google/gemma-4-E2B-it
+    params_m: 5123
+    license: apache-2.0
+    ollama: "gemma4:e2b"
+  - id: microsoft/Phi-4-mini-instruct
+    params_m: 3836
+    license: mit
+    ollama: "phi4-mini"
+  - id: Qwen/Qwen2.5-3B-Instruct
+    params_m: 3086
+    license: other
+    ollama: "qwen2.5:3b"
+    note: Research licence, not for commercial use. Easiest swap from the baseline.
