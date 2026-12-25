@@ -71,6 +71,12 @@ class Settings:
     guardrails_max_query_chars: int = field(default_factory=lambda: int(os.getenv("GUARDRAILS_MAX_QUERY_CHARS", "200")))
     max_retrieved_posts: int = field(default_factory=lambda: int(os.getenv("MAX_RETRIEVED_POSTS", "10")))
 
+    # Chat sessions: when a chat is full the visitor starts a new one; memory is what the model sees of it
+    chat_max_turns: int = field(default_factory=lambda: int(os.getenv("CHAT_MAX_TURNS", "12")))
+    chat_max_tokens: int = field(default_factory=lambda: int(os.getenv("CHAT_MAX_TOKENS", "6000")))
+    chat_warn_at: float = field(default_factory=lambda: float(os.getenv("CHAT_WARN_AT", "0.75")))
+    chat_memory_tokens: int = field(default_factory=lambda: int(os.getenv("CHAT_MEMORY_TOKENS", "900")))
+
     # Provider-agnostic observability ("auto", "local", "none", "langfuse", or a registered custom backend).
     # By default, per-prompt PII-redacted guardrail traces are recorded locally to JSONL and also sent to
     # Langfuse whenever LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are configured.

@@ -45,14 +45,10 @@ def test_run_events_reports_errors_instead_of_raising(store):
 
 
 def test_render_shows_error_and_references():
-    history = [{"role": "user", "content": [{"type": "text", "text": "old q"}]},
-               {"role": "assistant", "content": "old answer"}]
-    outs = list(render([{"error": "RuntimeError: cuda", "total": 10, "steps": []}], history, "new q"))
-    assert all(len(o) == 7 for o in outs)
-    answer, refs, sieve, box, conv, results, shown = outs[-1]
-    assert "RuntimeError: cuda" in answer and "new q" in answer
-    assert "Earlier in this session (1)" in answer and "old answer" in answer
-    assert box == "" and conv[-2]["content"] == "new q" and len(conv) == 4 and results["refs"] == []
+    outs = list(render([{"error": "RuntimeError: cuda", "total": 10, "steps": []}], "new q"))
+    assert all(len(o) == 4 for o in outs)  # the public API's four outputs
+    answer, refs, sieve, last = outs[-1]
+    assert "RuntimeError: cuda" in answer and "new q" in answer and refs == "" and last == ""
 
     ref = {"title": "T", "url": "https://arxiv.org/abs/1", "source": "arXiv", "source_type": "paper",
            "published": "2026-10-01T00:00:00+00:00", "digest": "because", "summary": "abstract"}
@@ -62,16 +58,13 @@ def test_render_shows_error_and_references():
               {"total": 2000, "steps": steps, "trace": ["**Analyze** → x", "**Retrieve** → 30"]},
               {"total": 2000, "steps": steps, "trace": [], "answer": "A [1]", "references": [ref, other],
                "summarized": 1}]
-    outs = list(render(events, [], "q"))
+    outs = list(render(events, "q"))
     assert "Reading your question" in outs[1][2]                 # steps panel shows the current step
-    assert outs[1][4] == []                                      # state unchanged until final answer
-    answer, refs, sieve, _, conv, results, shown = outs[-1]
+    answer, refs, sieve, _ = outs[-1]
     assert "A [1]" in answer and "Summary of the 1 most relevant of 2 references" in answer
     assert "https://arxiv.org/abs/1" in refs and "because" in refs and "Model summary" in refs
     assert "the abstract of U" in refs and "From the abstract" in refs     # unreviewed: abstract instead
     assert "2,000" in sieve and ">30<" in sieve
-    assert conv[-1] == {"role": "assistant", "content": "A [1]"}
-    assert results == {"refs": [ref, other], "summarized": 1}
 
 
 def test_references_sort_filter_and_page_keep_numbers():

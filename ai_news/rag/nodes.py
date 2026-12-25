@@ -17,7 +17,11 @@ from ai_news.guardrails import (
     MAX_QUERY_CHARS,
     MAX_RETRIEVED_POSTS,
     check_input,
+    check_result,
     check_output,
+    detect_prompt_injection,
+    redact_pii,
+    sanitize_document,
     sanitize_document_with_stats,
 )
 from ai_news.rag import prompts
@@ -40,9 +44,13 @@ MIN_RESULTS = 5         # always list at least this many references, flagging lo
 RANKED_KEEP = 50        # scored items remembered for padding
 GRADE_SUMMARY_CHARS = 280
 GENERATE_FALLBACK_CHARS = 240
+MAX_STANDALONE_CHARS = 300
+PINNED_SHARE = 3        # papers from the previous answer may take up to 1/3 of the retrieval cap
+_BASE_KEYS = ("id", "title", "url", "source", "source_type", "published", "summary", "upvotes")
 
 # Per-node output token budgets (replaces flat 700-token cap across all steps)
 MAX_TOKENS_ANALYZE = 140
+MAX_TOKENS_ANALYZE_FOLLOWUP = 220  # also writes the standalone question
 MAX_TOKENS_REWRITE = 90
 MAX_TOKENS_GRADE = 350
 MAX_TOKENS_GENERATE = 420
@@ -145,6 +153,21 @@ def format_docs_for_generate(cands: list[Candidate], fallback_chars: int = GENER
     return format_docs_for_generate_with_stats(cands, fallback_chars)[0]
 
 
+def focus_question(state: GraphState) -> str:
+    """The question every step after `analyze_query` works on: the standalone form for a follow-up."""
+    return state.get("standalone") or state["question"]
+
+
+def _clean_standalone(text: Any, question: str) -> str:
+    """The model's rewrite of a follow-up, or the question itself when the rewrite is unusable."""
+    if not isinstance(text, str):
+        return question
+    out = redact_pii(" ".join(sanitize_document(text).split())).text
+    if not out or len(out) > MAX_STANDALONE_CHARS or detect_prompt_injection(out):
+        return question
+    return out
+
+
 class RagNodes:
     def __init__(self, llm: BaseChatModel, store: CorpusStore, reranker=None,
                  live_search: Callable[[str], list[NewsItem]] | None = None,
@@ -195,13 +218,18 @@ class RagNodes:
             enabled=self.guardrails_enabled,
             pii_mode=self.pii_mode,
             max_chars=self.max_query_chars,
+            memory=state.get("memory") or "",
         )
         pii_list = [f.to_dict() for f in res.pii.findings]
         checks_list = [c.to_dict() for c in res.checks]
+        info = state.get("session_info") or {}
+        if info:
+            checks_list.append(check_result("session_budget", "passed", "within the limit").to_dict())
         if not res.allowed:
             return {
                 "question": res.sanitized_text,
                 "history": res.sanitized_history,
+                "memory": res.sanitized_memory,
                 "guardrail_blocked": True,
                 "guardrail_reason": res.blocked_reason,
                 "guardrail_flags": res.flags,
@@ -216,6 +244,7 @@ class RagNodes:
         return {
             "question": res.sanitized_text,
             "history": res.sanitized_history,
+            "memory": res.sanitized_memory,
             "guardrail_blocked": False,
             "guardrail_reason": None,
             "guardrail_flags": res.flags,
@@ -226,32 +255,39 @@ class RagNodes:
 
     def route_after_input_guardrail(self, state: GraphState) -> str:
         return "end" if state.get("guardrail_blocked") else "analyze_query"
+
     def analyze_query(self, state: GraphState) -> dict:
         q = state["question"]
         hist = state.get("history") or []
-        if self.fast_analyze and not hist:
+        memory = state.get("memory") or "\n".join(f"Earlier: {h}" for h in hist[-2:])
+        if self.fast_analyze and not memory:
             fast = fast_analyze_query(q)
             if fast is not None:
                 return {**fast, "retries": 0, "live_searched": False,
                         "trace": [f"**Analyze** (fast-path) → queries: {fast['queries']}; "
                                   f"window: {fast['days'] or 'any'} days; type: {fast['source_type'] or 'any'}"]}
-        history = ("Earlier questions in this conversation: " + " | ".join(map(str, hist[-2:]))) if hist else ""
+        standalone = q
         try:
-            data = extract_json(self._ask(prompts.ANALYZE.format(question=q, history=history),
-                                          max_tokens=MAX_TOKENS_ANALYZE))
-            queries = [s for s in data.get("search_queries", []) if isinstance(s, str) and s.strip()][:3] or [q]
+            if memory:
+                data = extract_json(self._ask(prompts.ANALYZE_FOLLOWUP.format(question=q, memory=memory),
+                                              max_tokens=MAX_TOKENS_ANALYZE_FOLLOWUP))
+                standalone = _clean_standalone(data.get("standalone_question"), q)
+            else:
+                data = extract_json(self._ask(prompts.ANALYZE.format(question=q), max_tokens=MAX_TOKENS_ANALYZE))
+            queries = [s for s in data.get("search_queries", []) if isinstance(s, str) and s.strip()][:3] or [standalone]
             days = data.get("date_window_days")
             days = int(days) if isinstance(days, (int, float)) and days > 0 else None
             stype = data.get("source_type") if data.get("source_type") in ("paper", "blog") else None
             intent = str(data.get("intent", q))
         except Exception as e:
             log.warning("analyze_query fallback: %s", e)
-            queries, days, stype, intent = [q], None, None, q
-        if q not in queries:
-            queries.append(q)  # always also search the raw question
+            standalone, queries, days, stype, intent = q, [q], None, None, q
+        if standalone not in queries:
+            queries.append(standalone)  # always also search the question itself
+        read_as = f"follow-up read as: _{standalone}_; " if standalone != q else ""
         return {"intent": intent, "queries": queries, "days": days, "source_type": stype, "retries": 0,
-                "live_searched": False,
-                "trace": [f"**Analyze** → intent: _{intent}_; queries: {queries}; "
+                "live_searched": False, "standalone": standalone,
+                "trace": [f"**Analyze** → {read_as}intent: _{intent}_; queries: {queries}; "
                           f"window: {days or 'any'} days; type: {stype or 'any'}"]}
 
     def retrieve(self, state: GraphState) -> dict:
@@ -272,8 +308,20 @@ class RagNodes:
         cap = min(MAX_POOL, self._max_retrieved())
         top = sorted(fused, key=fused.get, reverse=True)[:cap]
         cands = [to_candidate(items[i], fused[i]) for i in top]
+        cands, n_pinned = self._with_pinned(state, cands, cap)
+        kept = f", {n_pinned} from the previous answer" if n_pinned else ""
         return {"candidates": cands,
-                "trace": [f"**Retrieve** (BM25 + FAISS, RRF, cap {cap}) → {len(cands)} candidates"]}
+                "trace": [f"**Retrieve** (BM25 + FAISS, RRF, cap {cap}) → {len(cands)} candidates{kept}"]}
+
+    def _with_pinned(self, state: GraphState, cands: list[Candidate], cap: int) -> tuple[list[Candidate], int]:
+        """For a follow-up, give the previous answer's main papers a place inside the cap. A question that stands
+        on its own (a new topic) gets none, so old papers never crowd out its results."""
+        if focus_question(state) == state["question"]:
+            return cands, 0
+        have = {c["id"] for c in cands}
+        extra = [Candidate(**{k: c[k] for k in _BASE_KEYS if k in c}, score=1.0 / (RRF_K + 1))
+                 for c in state.get("pinned") or [] if c.get("id") and c["id"] not in have][:cap // PINNED_SHARE]
+        return cands[:cap - len(extra)] + extra, len(extra)
 
     def _stored_vectors(self, cands: list[Candidate]) -> dict[str, Any]:
         """Fetch already-indexed embeddings from CorpusStore without re-embedding."""
@@ -297,7 +345,7 @@ class RagNodes:
         if self.reranker and cands:
             if hasattr(self.reranker, "rerank"):
                 outcome = self.reranker.rerank(
-                    state["question"],
+                    focus_question(state),
                     cands,
                     intent=state.get("intent"),
                     vectors=self._stored_vectors(cands),
@@ -315,7 +363,7 @@ class RagNodes:
                     parts.append("MMR diversity")
                 stage_note = f"two-stage cross-encoder ({', '.join(parts)}), relevance ≥ {MIN_RELEVANCE}"
             else:
-                scores = self.reranker.score(state["question"], [f"{c['title']}. {c['summary'][:1000]}" for c in cands])
+                scores = self.reranker.score(focus_question(state), [f"{c['title']}. {c['summary'][:1000]}" for c in cands])
                 rels = [min(max(s, 0.0), 1.0) for s in scores]  # Reranker.score returns probabilities
                 for c, rel in zip(cands, rels):
                     c["relevance"] = rel
@@ -361,7 +409,7 @@ class RagNodes:
             try:
                 docs_text, sanitized_here = format_docs_with_stats(todo, GRADE_SUMMARY_CHARS)
                 out = extract_json(self._ask(
-                    prompts.GRADE.format(question=state["question"], docs=docs_text),
+                    prompts.GRADE.format(question=focus_question(state), docs=docs_text),
                     max_tokens=MAX_TOKENS_GRADE,
                 ))
                 if isinstance(out, dict):
@@ -400,19 +448,19 @@ class RagNodes:
     def rewrite_query(self, state: GraphState) -> dict:
         try:
             data = extract_json(self._ask(
-                prompts.REWRITE.format(question=state["question"], queries=state.get("queries")),
+                prompts.REWRITE.format(question=focus_question(state), queries=state.get("queries")),
                 max_tokens=MAX_TOKENS_REWRITE,
             ))
             queries = [s for s in data.get("search_queries", []) if isinstance(s, str) and s.strip()][:3]
         except Exception as e:
             log.warning("rewrite fallback: %s", e)
             queries = []
-        queries = queries or [state["question"]]
+        queries = queries or [focus_question(state)]
         return {"queries": queries, "retries": state.get("retries", 0) + 1,
                 "trace": [f"**Rewrite** (too few relevant) → {queries}"]}
 
     def live_search(self, state: GraphState) -> dict:
-        q = (state.get("queries") or [state["question"]])[0]
+        q = (state.get("queries") or [focus_question(state)])[0]
         try:
             found = self.live_search_fn(q) if self.live_search_fn else []
         except Exception as e:
@@ -452,8 +500,10 @@ class RagNodes:
         used = refs[:min(len(relevant), self._grade_top())] or refs[:MIN_KEEP]
         gen_docs, sanitized_here = format_docs_for_generate_with_stats(used)
         total_sanitized = int(state.get("docs_sanitized") or 0) + sanitized_here
+        memory = state.get("memory") or ""
+        context = prompts.CONVERSATION.format(memory=memory) if memory else ""
         answer = self._ask(
-            prompts.GENERATE.format(question=state["question"], docs=gen_docs),
+            context + prompts.GENERATE.format(question=focus_question(state), docs=gen_docs),
             max_tokens=MAX_TOKENS_GENERATE,
         )
         if not relevant:

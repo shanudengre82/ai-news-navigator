@@ -1,38 +1,57 @@
-"""The Ask tab's question history: kept in the visitor's own browser (gr.BrowserState), grouped by day, week
-and month in their local time. Each entry stores the answer and a compact copy of its references, so a past
-question comes back instantly without running the model again."""
+"""The Ask tab's past chats: kept in the visitor's own browser (gr.BrowserState), grouped by day, week and month in
+their local time. Each entry stores a whole chat with a compact copy of its references, so it comes back instantly
+without running the model again, and can be continued while it has room."""
 
 from __future__ import annotations
 
 import html
+import json
 import time
-import uuid
 from datetime import date, datetime, timedelta, timezone
 
-MAX_ENTRIES = 100       # oldest entries drop off after this many
-MAX_REFS = 30           # references kept per entry
-REF_SUMMARY_CHARS = 300  # these limits keep the stored history well under the browser's ~5 MB per site
+from ai_news.guardrails import unfit_to_remember
+
+MAX_ENTRIES = 40        # oldest chats drop off after this many...
+MAX_BYTES = 2_500_000   # ...or this much JSON: well under the browser's ~5 MB per site once encrypted
+MAX_REFS = 30           # references kept per answer
+REF_SUMMARY_CHARS = 300
 REF_KEYS = ("id", "title", "url", "source", "source_type", "published", "upvotes", "relevance", "score", "digest",
             "weak")
 
 
-def make_entry(question: str, answer: str, results: dict, now: float | None = None) -> dict:
-    refs = (results or {}).get("refs", [])
+def _compact_refs(refs: list) -> list[dict]:
     keep = []
     for c in refs[:MAX_REFS]:
         r = {k: c[k] for k in REF_KEYS if k in c}
-        r["summary"] = (c.get("summary") or "")[:REF_SUMMARY_CHARS]
+        r["summary"] = "" if c.get("digest") else (c.get("summary") or "")[:REF_SUMMARY_CHARS]
         keep.append(r)
-    return {"id": uuid.uuid4().hex[:12], "ts": int(now if now is not None else time.time()),
-            "q": " ".join(question.split()), "answer": answer, "summarized": (results or {}).get("summarized", 0),
-            "total": len(refs), "refs": keep}
+    return keep
+
+
+def _compact_turn(t: dict) -> dict:
+    return {"q": t["q"], "a": t["a"], "refs": _compact_refs(t.get("refs") or []),
+            "summarized": t.get("summarized", 0), "blocked": bool(t.get("blocked"))}
+
+
+def make_entry(session: dict, now: float | None = None) -> dict:
+    """A saved chat, titled by its first question."""
+    turns = [_compact_turn(t) for t in session["turns"]]
+    return {"id": session["id"], "ts": int(now if now is not None else time.time()),
+            "q": " ".join(turns[0]["q"].split()), "turns": turns,
+            "carry": _compact_turn(session["carry"]) if session.get("carry") else None}
 
 
 def add_entry(history: list | None, entry: dict) -> list:
-    """Newest first; asking the same question again replaces its older entry."""
-    key = entry["q"].lower()
-    rest = [e for e in (history or []) if isinstance(e, dict) and e.get("q", "").lower() != key]
-    return [entry] + rest[: MAX_ENTRIES - 1]
+    """Newest first; a chat that goes on replaces its own older copy."""
+    kept, size = [entry], len(json.dumps(entry))
+    for e in history or []:
+        if not isinstance(e, dict) or e.get("id") == entry["id"]:
+            continue
+        size += len(json.dumps(e))
+        if len(kept) >= MAX_ENTRIES or size > MAX_BYTES:
+            break
+        kept.append(e)
+    return kept
 
 
 def local_dt(ts: float, tz_offset_min: int) -> datetime:
@@ -77,7 +96,12 @@ def when(e: dict, label: str, tz_offset_min: int, this_year: int) -> str:
     return dt.strftime("%-d %b") if dt.year == this_year else dt.strftime("%-d %b %Y")
 
 
-HISTORY_EMPTY = '<p class="nv-hist-empty">Questions you ask appear here, saved in this browser only.</p>'
+def _length(e: dict) -> str:
+    n = len(e.get("turns") or [])
+    return f"{n} questions, " if n > 1 else ""
+
+
+HISTORY_EMPTY = '<p class="nv-hist-empty">Your chats appear here, saved in this browser only.</p>'
 
 
 def history_html(history: list | None, now: float | None = None, tz_offset_min: int = 0,
@@ -86,7 +110,7 @@ def history_html(history: list | None, now: float | None = None, tz_offset_min: 
     groups = group_entries(history, now, tz_offset_min)
     this_year = local_dt(now, tz_offset_min).year
     if not groups:
-        return f'<nav class="nv-hist" aria-label="Your questions">{HISTORY_EMPTY}</nav>'
+        return f'<nav class="nv-hist" aria-label="Past chats">{HISTORY_EMPTY}</nav>'
     parts = []
     for label, is_open, entries in groups:
         items = "".join(
@@ -94,24 +118,35 @@ def history_html(history: list | None, now: float | None = None, tz_offset_min: 
             f'data-nv-entry="{html.escape(str(e.get("id", "")))}"'
             f'{" aria-current=true" if e.get("id") == active else ""}>'
             f'<span class="q">{html.escape(e.get("q", ""))}</span>'
-            f'<span class="t">{when(e, label, tz_offset_min, this_year)}</span></button></li>' for e in entries)
+            f'<span class="t">{_length(e)}{when(e, label, tz_offset_min, this_year)}</span></button></li>' for e in entries)
         count = "" if is_open else f' <span class="n">{len(entries)}</span>'
         parts.append(f'<details{" open" if is_open else ""}><summary>{html.escape(label)}{count}</summary>'
                      f'<ul>{items}</ul></details>')
-    return f'<nav class="nv-hist" aria-label="Your questions">{"".join(parts)}</nav>'
+    return f'<nav class="nv-hist" aria-label="Past chats">{"".join(parts)}</nav>'
 
 
 def find(history: list | None, entry_id: str) -> dict | None:
     return next((e for e in history or [] if isinstance(e, dict) and e.get("id") == entry_id), None)
 
 
-def restore(entry: dict, tz_offset_min: int = 0) -> tuple[str, dict, list, str]:
-    """(answer body, results state, conversation, note) for a saved entry."""
-    refs = entry.get("refs", [])
-    results = {"refs": refs, "summarized": min(entry.get("summarized", 0), len(refs))}
-    conv = [{"role": "user", "content": entry.get("q", "")}, {"role": "assistant", "content": entry.get("answer", "")}]
-    saved = local_dt(entry.get("ts", 0), tz_offset_min).strftime("%a %-d %b, %H:%M")
-    total = entry.get("total", len(refs))
-    shown = (f" Showing the top {len(refs)} of {total:,} references." if total > len(refs) else "")
-    note = f"Saved answer from {saved}.{shown} Press Ask to run it again for fresh results."
-    return entry.get("answer", ""), results, conv, note
+def _restored_turn(t: dict) -> dict:
+    refs = [c for c in t.get("refs") or [] if isinstance(c, dict) and all(c.get(k) for k in
+                                                                          ("title", "url", "source", "published"))]
+    q = str(t.get("q", ""))
+    return {"q": q, "a": str(t.get("a", "")), "refs": refs[:MAX_REFS],
+            "summarized": min(int(t.get("summarized") or 0), len(refs)),
+            "blocked": bool(t.get("blocked")) or unfit_to_remember(q)}
+
+
+def restore(entry: dict) -> dict:
+    """The session of a saved chat. It comes from the visitor's browser, so it is marked `restored` and its prompts
+    are screened again: one that would be blocked today is shown but never reaches the model.
+    Entries saved before chats existed hold a single question ("q", "answer", "refs")."""
+    turns = entry.get("turns")
+    if not isinstance(turns, list):
+        turns = [{"q": entry.get("q", ""), "a": entry.get("answer", ""), "refs": entry.get("refs"),
+                  "summarized": entry.get("summarized", 0)}]
+    carry = entry.get("carry")
+    return {"id": str(entry.get("id")), "ts": int(entry.get("ts") or 0), "restored": True,
+            "turns": [_restored_turn(t) for t in turns if isinstance(t, dict)],
+            "carry": _restored_turn(carry) if isinstance(carry, dict) else None}

@@ -25,6 +25,10 @@ class Candidate(TypedDict, total=False):
 class GraphState(TypedDict, total=False):
     question: str
     history: list[str]          # previous user questions, for follow-ups
+    memory: str                 # the conversation so far, compressed to a fixed budget (session.build_memory)
+    pinned: list[Candidate]     # the previous answer's main papers, reachable for a follow-up
+    session_info: dict          # {"id", "turn", "max_turns", "memory_tokens"} for the checks and the trace
+    standalone: str             # the question rewritten to stand alone, for follow-ups
     filters: dict               # UI filters: sources, source_type, days
     intent: str
     queries: list[str]

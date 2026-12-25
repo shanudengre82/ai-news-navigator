@@ -217,6 +217,18 @@ GUARDRAIL_CATALOG: tuple[GuardrailSpec, ...] = (
         ),
     ),
     GuardrailSpec(
+        id="session_budget",
+        name="Chat Session Budget",
+        pillar="Operational",
+        stage="Input",
+        action="block",
+        description=(
+            "Limits a chat to a fixed number of questions and tokens, warns before the limit and then asks for a new "
+            "session. Checked on the server before any search or LLM call. Earlier turns reach the model only as a "
+            "fixed-size memory, screened like any other input; blocked prompts are never remembered."
+        ),
+    ),
+    GuardrailSpec(
         id="audit_tracing",
         name="Per-Prompt Audit Tracing",
         pillar="Operational",
@@ -260,6 +272,9 @@ def _check(rule_id: str, status: str, detail: str = "") -> GuardrailCheckResult:
     return GuardrailCheckResult(
         id=spec.id, name=spec.name, pillar=spec.pillar, stage=spec.stage, status=status, detail=detail
     )
+
+
+check_result = _check  # for checks made outside this module (the chat session budget)
 
 
 # ------------------------------------------------------------------ Obfuscation & PII patterns
@@ -473,6 +488,7 @@ class InputGuardrailResult:
     blocked_reason: str | None = None
     flags: list[str] = field(default_factory=list)
     checks: list[GuardrailCheckResult] = field(default_factory=list)
+    sanitized_memory: str = ""
 
 
 @dataclass
@@ -635,6 +651,13 @@ def sanitize_document(text: str) -> str:
 
 
 # ------------------------------------------------------------------ Input Guardrails
+def unfit_to_remember(text: str) -> bool:
+    """True for an earlier prompt that would be blocked today. A saved chat comes back from the visitor's browser,
+    so its turns are screened again rather than trusted."""
+    return bool(detect_prompt_injection(text) or detect_credential_or_pii_request(text)
+                or detect_unsafe_content(text) or detect_toxicity(text))
+
+
 def check_input(
     text: str,
     history: list[str] | None = None,
@@ -643,8 +666,32 @@ def check_input(
     pii_mode: str = "redact",
     max_chars: int = MAX_QUERY_CHARS,
     check_topic: bool = True,
+    memory: str = "",
 ) -> InputGuardrailResult:
-    """Run all Technical, Ethical, and Operational input guardrails on user text and history."""
+    """Run all input guardrails on user text, and screen the history and conversation memory that go with it."""
+    if not enabled:
+        res = _check_text(text, history, enabled=False)
+        res.sanitized_memory = memory
+        return res
+    hist = [h for h in map(str, history or []) if not unfit_to_remember(strip_obfuscation(h)[0])]
+    dropped = len(history or []) - len(hist)
+    res = _check_text(text, hist, pii_mode=pii_mode, max_chars=max_chars, check_topic=check_topic)
+    clean, hits = sanitize_document_with_stats(strip_obfuscation(memory or "")[0])
+    res.sanitized_memory = redact_pii(clean).text
+    if dropped or hits:
+        res.flags.append("history_sanitized")
+    return res
+
+
+def _check_text(
+    text: str,
+    history: list[str] | None = None,
+    *,
+    enabled: bool = True,
+    pii_mode: str = "redact",
+    max_chars: int = MAX_QUERY_CHARS,
+    check_topic: bool = True,
+) -> InputGuardrailResult:
     hist = list(history or [])
     if not enabled:
         return InputGuardrailResult(

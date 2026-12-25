@@ -564,6 +564,7 @@ def summarize_node_object(node: str, delta: dict) -> dict:
     if node == "analyze_query":
         return {
             "intent": delta.get("intent"),
+            "standalone": delta.get("standalone"),
             "queries": delta.get("queries") or [],
             "days": delta.get("days"),
             "source_type": delta.get("source_type"),
@@ -632,6 +633,7 @@ class RagTracer:
         corpus_size: int = 0,
         filters: dict | None = None,
         history_len: int = 0,
+        session_info: dict | None = None,
         cfg: Settings | None = None,
         backend: ObservabilityBackend | None = None,
         client: Any | None = None,
@@ -641,6 +643,7 @@ class RagTracer:
         self.corpus_size = corpus_size
         self.filters = filters or {}
         self.history_len = history_len
+        self.session_info = session_info or {}
         if backend is not None:
             self._backend: ObservabilityBackend | None = backend
         elif client is not None:
@@ -660,6 +663,7 @@ class RagTracer:
         meta = {
             "corpus_size": self.corpus_size,
             "history_turns": self.history_len,
+            "session": self.session_info,
             "filters": self.filters,
             "llm_model_id": self.cfg.llm_model_id,
             "embed_model_id": self.cfg.embed_model_id,
@@ -757,6 +761,21 @@ def trace_cached_ask(
     handle.record_score("guardrail_passed", 1.0 if report["allowed"] else 0.0, "cached")
     handle.record_score("pii_detected", 1.0 if redacted_q.had_pii else 0.0, "none" if not redacted_q.had_pii else "redacted")
     handle.record_score("cache_hit", 1.0, "served from QueryCache")
+    backend.flush()
+
+
+def trace_session_full(question: str, report: dict, session_info: dict, *,
+                       cfg: Settings | None = None, backend: ObservabilityBackend | None = None) -> None:
+    """Record a question refused because its chat session is full (no search or model ran)."""
+    backend = backend or get_backend(cfg)
+    if backend is None:
+        return
+    handle = backend.start_trace("rag_assistant", input={"question": redact_pii(question).text},
+                                 metadata={"session": session_info}, tags=["rag", "session_full"])
+    if handle is None:
+        return
+    handle.finish({"answer": "", "references_count": 0, "guardrail_blocked": True, "guardrail_report": report})
+    handle.record_score("guardrail_passed", 0.0, "session full")
     backend.flush()
 
 
