@@ -36,6 +36,20 @@ from ai_news.ui import (CITE_JS, CSS, FIT_JS, FONTS_HEAD, STEPS_EMPTY, THEME_JS,
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
 
+
+def _log_gpu_stack() -> None:
+    """The versions that decide whether the ZeroGPU worker can start."""
+    try:
+        from importlib.metadata import version
+
+        import torch
+        log.info("GPU stack: torch %s (CUDA %s), spaces %s", torch.__version__, torch.version.cuda, version("spaces"))
+    except Exception as e:  # diagnostics only: never stop the app over them
+        log.warning("could not read the GPU stack versions: %s", e)
+
+
+_log_gpu_stack()
+
 # ---- corpus (CPU) ----
 store = CorpusStore(settings.data_dir, load_embeddings(settings.embed_model_id),
                     dataset_repo=settings.dataset_repo, hf_token=settings.hf_token,
@@ -91,13 +105,22 @@ def _assistant_gpu(question: str, filters: dict, chat: dict):
                           pinned=chat.get("pinned"), session_info=chat.get("info"))
 
 
+def _error_text(e: Exception) -> str:
+    """The error with its real cause. ZeroGPU's own message for a crashed worker is only the class name of the
+    exception; the exception itself is in `.exception`."""
+    cause = getattr(e, "exception", None)
+    detail = f"{type(cause).__name__}: {cause}" if isinstance(cause, BaseException) else str(e)
+    return f"{type(e).__name__}: {detail}"[:500]
+
+
 def _guarded(events):
     """Turn ZeroGPU-level failures (quota, worker crash) into an error event instead of a bare toast."""
     try:
         yield from events
     except Exception as e:
-        log.exception("ZeroGPU call failed")
-        yield {"error": f"{type(e).__name__}: {e}"[:500]}
+        error = _error_text(e)
+        log.exception("ZeroGPU call failed: %s", error)
+        yield {"error": error}
 
 
 def _cached_or_gpu(question: str, filters: dict, chat: dict | None = None):
@@ -230,7 +253,7 @@ def polish_post(draft: str) -> tuple[str, str]:
         )
         return out, note
     except Exception as e:
-        log.exception("ZeroGPU rewrite failed")
+        log.exception("ZeroGPU rewrite failed: %s", _error_text(e))
         note = f"The rewrite did not run ({type(e).__name__}). The draft is unchanged; try again later."
         trace_polish_run(
             ig.sanitized_text, draft, note, blocked=False, pii_detected=ig.pii.had_pii,

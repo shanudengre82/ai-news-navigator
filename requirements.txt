@@ -1,5 +1,7 @@
 # gradio, spaces and huggingface_hub are preinstalled on Spaces — do not pin them here.
-torch
+# Pinned to the newest version ZeroGPU lists as supported; a newer one can crash the GPU worker at start-up.
+# Check https://huggingface.co/docs/hub/spaces-zerogpu before raising it, and change refresh-corpus.yml too.
+torch==2.13.0
 transformers>=4.56
 accelerate
 sentence-transformers>=5.0

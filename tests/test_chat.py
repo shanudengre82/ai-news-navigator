@@ -102,6 +102,27 @@ def test_a_blocked_prompt_never_reaches_a_later_one(live):
     assert llm.prompts and not any("PWNED" in p for p in llm.prompts)
 
 
+def test_a_crashed_gpu_worker_reports_the_real_cause(live, monkeypatch):
+    from spaces.zero.errors import ZeroGPUTaskException
+    app, _ = live
+
+    def crash(*a):
+        raise ZeroGPUTaskException(message="RuntimeError", exception=RuntimeError("driver too old"), traceback="tb")
+        yield  # makes this a generator, like the real one
+
+    monkeypatch.setattr(app, "_assistant_gpu", crash)
+    out = ask(app, "a question whose worker crashes")[-1]
+    reply = out[CHAT][-1]["content"]
+    assert "GPU worker crashed" in reply and "ZeroGPUTaskException: RuntimeError: driver too old" in reply
+    assert out[SESSION]["turns"] == [] and out[BOX]["value"] == "a question whose worker crashes"
+
+
+def test_other_errors_keep_their_text_and_stay_short(live):
+    app, _ = live
+    assert app._error_text(ValueError("bad input")) == "ValueError: bad input"
+    assert len(app._error_text(ValueError("x" * 900))) == 500
+
+
 def test_a_failed_run_costs_nothing_and_returns_the_question(live):
     app, _ = live
     out = ask(app, "speculative decoding, please fail")[-1]

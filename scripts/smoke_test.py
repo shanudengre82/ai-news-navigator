@@ -29,7 +29,8 @@ def main(target: str) -> None:
     job = c.submit("What are recent approaches to improving LLM reasoning?", [], "any", "Any time", "relevance",
                    api_name="/research_assistant")
     answer, refs, sieve, _ = job.result()
-    assert "stopped with an error" not in answer and "GPU time" not in answer, f"assistant failed: {answer}"
+    failures = ("stopped with an error", "GPU time", "GPU worker")  # see assistant.error_message
+    assert not any(f in answer for f in failures), f"assistant failed: {answer}"
     ref_urls = re.findall(r'href="(https?://[^"]+)"', refs)
     print("sieve counts:", re.findall(r'class="count">([^<]+)<', sieve))
     print("answer:", str(answer)[:600])
