@@ -82,12 +82,16 @@ def run_events(graph, store: CorpusStore, question: str, history: list[str], fil
 
 def error_message(err: str) -> str:
     low = err.lower()
+    if "zerogputaskexception" in low:  # first: the cause it carries may mention a quota of its own
+        return ("**The GPU worker crashed before it could answer.** This is a problem with the app, not with your "
+                "GPU quota or plan. Search and Latest keep working without a GPU.\n\n"
+                f"Details: `{err}`")
     if "quota" in low:
         return ("**The free GPU time for this visitor is used up.** Log in to huggingface.co for more GPU "
                 "time, or try again later. Search and Latest keep working without a GPU.\n\n"
                 f"Details: `{err}`")
-    if "zerogputaskexception" in low or "zerogpu" in low:
-        return ("**The temporary GPU worker hit a runtime error.** Please try asking again in a few seconds "
+    if "zerogpu" in low:
+        return ("**The temporary GPU worker was not available.** Please try asking again in a few seconds "
                 "(Search and Latest work without a GPU).\n\n"
                 f"Details: `{err}`")
     return (f"**The assistant stopped with an error.** Ask again in a moment; Search still works.\n\n"

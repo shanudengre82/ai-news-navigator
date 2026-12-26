@@ -32,9 +32,10 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      # Same torch version as requirements.txt, or the second install swaps in the large CUDA build.
       - name: Install dependencies (CPU-only torch)
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
           pip install huggingface_hub -r requirements.txt
 
       - name: Cache embedding model
