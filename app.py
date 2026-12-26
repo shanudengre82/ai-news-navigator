@@ -15,7 +15,8 @@ import logging  # noqa: E402
 from ai_news.config import settings  # noqa: E402
 from ai_news.fetchers import arxiv, load_sources  # noqa: E402
 from ai_news.ingest import refresh, sync_from_hub  # noqa: E402
-from ai_news.llm import TwoStageReranker, load_chat_model, load_embeddings  # noqa: E402
+from ai_news.llm import (TwoStageReranker, keep_cuda_driver_asleep, load_chat_model,  # noqa: E402
+                         load_embeddings)
 from ai_news.rag.graph import build_graph  # noqa: E402
 from ai_news.rag.nodes import RagNodes  # noqa: E402
 from ai_news.store import CorpusStore  # noqa: E402
@@ -49,6 +50,7 @@ def _log_gpu_stack() -> None:
 
 
 _log_gpu_stack()
+keep_cuda_driver_asleep()  # before the first embedding, which runs on the CPU in this process
 
 # ---- corpus (CPU) ----
 store = CorpusStore(settings.data_dir, load_embeddings(settings.embed_model_id),

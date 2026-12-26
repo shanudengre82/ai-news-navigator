@@ -14,6 +14,20 @@ from langchain_core.language_models import BaseChatModel
 log = logging.getLogger(__name__)
 
 
+def keep_cuda_driver_asleep() -> None:
+    """Stop CPU models from starting the CUDA driver in the main process. Call it before any model runs.
+
+    On every forward pass transformers asks torch.cuda.is_current_stream_capturing(), which ZeroGPU does not
+    intercept. The real call starts the driver while no GPU is attached; the driver remembers that, and every GPU
+    worker forked afterwards fails with "No CUDA GPUs are available". The Post tab embeds its topic on page load,
+    so one visit was enough. We never capture CUDA graphs, so the answer is always False."""
+    try:
+        import torch
+    except ImportError:  # the scripted dev app runs without it
+        return
+    torch.cuda.is_current_stream_capturing = lambda: False
+
+
 def _device() -> str:
     import torch
     return "cuda" if torch.cuda.is_available() else "cpu"
