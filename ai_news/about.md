@@ -89,11 +89,13 @@ flowchart TD
    marked "Low match" under a warning, so a weak result is never presented as a strong one.
    The list is built straight from the collection, so its titles and links can't be made up.
 
-The Ask tab is a chat, with the map of the papers beside it (under it on a phone). An empty chat offers one example
-question, a different one each time; the "Examples" button next to "New chat" opens them all. The list under the map belongs to the latest answer, or
-to any earlier answer you click. "How this answer was found" opens the "sieve", with the real count at each step. Sort and
-filter the references afterwards (relevance, newest, oldest, most upvoted; type, date, source) without
-asking again; the [n] numbers stay attached to their items.
+The Ask tab is a chat. Above it is the map of the papers, and beside the map how many there are and how many are new. An
+empty chat offers one example question, a different one each time; the "Examples" button next to "New chat" opens them
+all. The panel beside the chat has three tabs. "References" lists the papers behind the latest answer, or behind any
+earlier answer you click; open one to read its summary. "Steps" is the "sieve", with the real count at each step.
+"History" holds your past chats. Sort and filter the references afterwards (relevance, newest, oldest, most upvoted;
+type, date, source) without asking again; the [n] numbers stay attached to their items. On a phone the chat comes first,
+then the panel, then the map.
 
 ### Chats, and why they end
 
@@ -115,11 +117,12 @@ chat is screened again when you reopen it, because it comes from your browser.
 
 ### The landing page and the research map
 
-The Ask tab opens on the chat and a 3D map of the papers. Until your first question, a chart under the map shows the
-new papers per day over the last 14 days, with this week's count compared with the week before.
+The Ask tab opens on a slim 3D map of the papers with the chat under it; "Expand" gives the map most of the window. Beside
+it are the size of the collection, this week's new papers compared with last week's, and a chart of new papers per day
+over the last 14 days. Pick a day to light its papers on the map.
 
 The map follows the chat. Each answer lights up and numbers its references and moves the view to them; papers from
-earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map. A
+earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map and find it in the references. A
 reference the map does not hold, such as a blog post or a live arXiv find, gets a temporary point with a dashed
 number beside the papers closest to it in meaning.
 

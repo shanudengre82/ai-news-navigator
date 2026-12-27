@@ -6,7 +6,7 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 
 from ai_news.atlas import FIELDS, build_map, collection_stats, research_map, topic_of
 from ai_news.store import CorpusStore
-from ai_news.ui import landing_html, map_intro_html, papers_chart, trend_html
+from ai_news.ui import papers_chart, stats_html
 from conftest import make_item
 
 TOPIC_WORDS = ["diffusion video editing", "reinforcement learning policy", "retrieval augmented generation",
@@ -103,54 +103,48 @@ def test_collection_stats(store):
     assert sum(p for _, p, _ in s["days"]) == 2 and sum(b for _, _, b in s["days"]) == 1
 
 
-def test_landing_html(store, tmp_path):
+def test_stats_html(store, tmp_path):
     empty = collection_stats(CorpusStore(tmp_path / "e", DeterministicFakeEmbedding(size=8)))
-    assert "being gathered" in landing_html(empty)
-    assert trend_html(empty) == ""
-    assert landing_html(collection_stats(store)) == ""  # the map and the strip speak once there are items
-
-
-def test_map_intro_html():
-    out = map_intro_html([{"label": "retrieval · rag", "size": 3, "pos": [0, 0, 0]}])
-    assert "Map of the papers" in out and 'data-nv-topic="0"' in out and "retrieval · rag" in out
-    assert "nv-topics" not in map_intro_html([])
-
-
-def test_trend_html(store):
-    out = trend_html(collection_stats(store))
-    assert "last 14 days" in out and "1 new paper in the last 7 days, same as the week before (1)." in out
-    assert "Busiest day:" in out and "nv-tile" not in out
+    assert "being gathered" in stats_html(empty) and "nv-bar" not in stats_html(empty)
+    stats = collection_stats(store)
+    out = stats_html(stats)
+    assert f"<dd>{stats['total']:,}</dd>" in out and "<dd>1</dd>" in out and "same as last week" in out
+    assert "last 14 days" in out and "Busiest day:" in out and out.count("<table>") == 1
     assert len(re.findall(r'class="nv-bar[" ]', out)) == 14 and out.count("data-nv-day=") == 14
+    assert 'popovertarget="nv-days-pop"' in out and 'id="nv-days-pop" class="nv-pop nv-days" popover' in out
 
 
-def test_trend_html_with_nothing_new(store):
+def test_stats_html_with_nothing_new(store):
     stats = collection_stats(store)
     stats["days"] = [(d, 0, b) for d, _, b in stats["days"]]
     stats["week"] = stats["prev_week"] = 0
-    out = trend_html(stats)
+    out = stats_html(stats)
     assert "No new papers in the last 14 days. The newest is from" in out and "nv-bar" not in out
 
 
-def test_papers_chart_bars_and_table():
+def test_week_change():
+    from ai_news.ui import _week_change
+    assert _week_change(12, 10) == "up 20% on last week" and _week_change(5, 10) == "down 50% on last week"
+    assert _week_change(3, 3) == "same as last week"
+    assert _week_change(3, 0) == "the first week collected" and _week_change(0, 0) == ""
+
+
+def test_papers_chart_bars():
     days = [(date(2026, 10, 1) + timedelta(days=i), i * 3, i % 2) for i in range(14)]
     out = papers_chart(days)
     assert len(re.findall(r'class="nv-bar[" ]', out)) == 14
     assert "so far today" in out  # the last day is today, still filling
-    assert "<table>" in out
     assert 'data-nv-day="2026-10-01"' in out and "--tone:0%" in out and "--tone:100%" in out
 
 
-def test_topic_colour_in_chips_and_tags(monkeypatch):
+def test_topic_colour_in_tags(monkeypatch):
     import ai_news.ui as ui
-    out = map_intro_html([{"label": "agents", "size": 9, "pos": [0, 0, 0], "slot": 0},
-                          {"label": "misc", "size": 2, "pos": [0, 0, 0], "slot": None}])
-    assert "--c:var(--topic-1)" in out and "--c:var(--topic-other)" in out
     monkeypatch.setattr(ui, "_topic_lookup", lambda url: ("agents", 2) if url == "https://on.map" else None)
     on = make_item("On the map", url="https://on.map")
     off = make_item("Not on the map", url="https://off.map")
     assert 'class="nv-topic" style="--c:var(--topic-3)"' in ui.row(on) and "nv-topic" not in ui.row(off)
     ref = {"title": "On the map", "url": "https://on.map", "source": "arXiv", "published": on.published}
-    assert "nv-topic" in ui._ref_item(1, ref)
+    assert "nv-topic" in ui._ref_item(1, ref) and "nv-topic" in ui._ref_item(1, ref, compact=True)
 
 
 def test_theme_menu_and_css(store):
@@ -160,7 +154,7 @@ def test_theme_menu_and_css(store):
     for name in ("mono", "sunset", "ocean"):
         assert f'html[data-nv-theme="{name}"], ' in ui.CSS and f'html[data-nv-theme="{name}"] .dark' in ui.CSS
     assert "--topic-1:#2a78d6" in ui.CSS and "%(" not in ui.CSS
-    # Sources status dot must be scoped so it does not shrink topic chip buttons (.nv-topics button.nv-dot)
+    # Sources status dot must be scoped so it does not shrink the topic names on the map (.nv-dot)
     assert ".nv-sources .nv-dot {" in ui.CSS
     assert "\n.nv-dot {" not in ui.CSS
     # The map is never hidden by CSS any more: the chat only changes what it lights
