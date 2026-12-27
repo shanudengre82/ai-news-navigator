@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from ai_news import chat_view  # noqa: E402
 from ai_news.session import add_turn, new_session, usage  # noqa: E402
 
-CHAT, SIEVE, BOX, SESSION, RESULTS, METER, COMPOSER, FULL, NOTE, GO_ON, IDLE, FOUND, FOCUS = range(13)
+CHAT, SIEVE, BOX, SESSION, RESULTS, METER, COMPOSER, FULL, NOTE, GO_ON, SIDE, FOCUS = range(12)
 Q = "approaches to test-time compute for reasoning"
 
 
@@ -27,7 +27,7 @@ def live(tmp_path_factory):
 
 def ask(app, question, session=None):
     outs = list(app.chat_turn(question, session))
-    assert all(len(o) == 13 for o in outs)
+    assert all(len(o) == 12 for o in outs)
     return outs
 
 
@@ -41,7 +41,7 @@ def test_first_question_and_follow_up(live):
     assert first[0][BOX]["interactive"] is False and first[-1][BOX] == {**first[-1][BOX], "value": "", "interactive": True}
     s = first[-1][SESSION]
     assert "](#nv-cite-1-1)" in first[-1][CHAT][-1]["content"] and first[-1][RESULTS]["turn"] == 1
-    assert first[-1][IDLE]["visible"] is False and first[-1][FOUND]["visible"] is True
+    assert first[-1][SIDE]["selected"] == "refs" and "selected" not in first[0][SIDE]  # only once the answer is there
 
     llm.prompts.clear()
     second = ask(app, "How does the second one compare?", s)[-1]
@@ -352,4 +352,41 @@ def test_a_new_chat_offers_another_example(live):
     for previous in range(len(ui.EXAMPLES)):
         chat, *rest, offered = start(s, [], 0, previous)
         assert chat["value"] == [] and offered != previous and chat["examples"] == [{"text": ui.EXAMPLES[offered]}]
-        assert len(rest) == 13 and rest[SESSION - 1]["turns"] == []
+        assert len(rest) == 12 and rest[SIDE - 1]["selected"] == "refs" and rest[SESSION - 1]["turns"] == []
+
+
+def _fn(app, name):
+    return next(f.fn for f in app.demo.fns.values() if getattr(f.fn, "__name__", "") == name)
+
+
+def test_the_panel_lists_the_references_of_the_shown_answer(live):
+    app, _ = live
+    from ai_news import ui
+    refine = _fn(app, "refine")
+    page, _, more, tools = refine({}, "relevance", "any", "Any time", [])
+    assert page == ui.REFS_EMPTY and more["visible"] is False and tools["visible"] is False
+    out = ask(app, Q)[-1]
+    page, shown, more, tools = refine(out[RESULTS], "relevance", "any", "Any time", [])
+    n = min(shown, len(out[RESULTS]["refs"]))
+    # CITE_JS looks a citation up by its turn and number
+    assert 'class="nv-refs-list" data-nv-turn="1"' in page and page.count('<li id="nv-ref-') == n
+    assert page.count('<details name="nv-ref">') == n              # summaries wait behind a click, one open at a time
+    assert f"For <q>{html.escape(Q)}</q>" in page and tools["visible"] is True
+    # filtering keeps the numbers and stays on the same answer
+    filtered = refine(out[RESULTS], "oldest", "blog", "Any time", [])[0]
+    assert 'data-nv-turn="1"' in filtered and filtered.count("<li") < n
+
+
+def test_page_order_and_shared_columns(live):
+    """The map over the chat and the stats over the references, on the same 75/25 split; the panel scrolls inside."""
+    app, _ = live
+    from ai_news import ui
+    where = {c: b for b in app.demo.blocks.values() for c in (getattr(b, "elem_classes", None) or [])}
+    page = where["nv-ask-page"]
+    assert [b.elem_classes for b in page.children] == [["nv-band"], ["nv-work"]]
+    assert [[c.scale for c in row.children] for row in page.children] == [[3, 1], [3, 1]]
+    assert [c.elem_classes for c in where["nv-work"].children] == [["nv-chat"], ["nv-side"]]
+    tabs = where["nv-side"].children[0]
+    assert [t.id for t in tabs.children] == ["refs", "steps", "history"]
+    assert ".nv-side .tabitem { flex:1 1 0; min-height:0; overflow-y:auto;" in ui.CSS
+    assert "'.nv-band'" in ui.MAP_JS                                # where the map waits for its data

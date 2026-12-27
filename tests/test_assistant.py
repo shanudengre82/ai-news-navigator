@@ -134,6 +134,21 @@ def test_references_show_match_scores_and_warn_on_low_matches():
     assert "No reference matched your question well" in references_html(refs[1:])
 
 
+def test_compact_references_say_the_same_in_less_room():
+    from ai_news.ui import references_html
+    base = {"source": "arXiv", "source_type": "paper", "published": "2026-10-01T00:00:00+00:00"}
+    refs = [{**base, "url": "https://x/1", "title": "A <b>", "summary": "abstract one", "digest": "the summary", "relevance": 0.87},
+            {**base, "url": "https://x/2", "title": "B", "summary": "word " * 300, "relevance": 0.01, "weak": True},
+            {**base, "url": "https://x/3", "title": "C", "summary": ""}]
+    full, small = references_html(refs), references_html(refs, compact=True)
+    for page in (full, small):
+        assert all(f'id="nv-ref-{n}"' in page and f'href="https://x/{n}"' in page for n in (1, 2, 3))
+        assert "Match 87%" in page and "Low match 1%" in page and "nv-warn" in page and "A &lt;b&gt;" in page
+    assert "<h2>References</h2>" in full and "<details" not in full  # the API's page is as it was
+    assert "<h2>" not in small and small.count("<details") == 2      # nothing to open without a summary
+    assert "<summary>Summary</summary>" in small and "<summary>Abstract</summary>" in small and "abstract one" not in small
+
+
 def test_latest_groups_the_last_10_days_by_date():
     from datetime import date
 

@@ -61,8 +61,8 @@ def examples_html() -> str:
     """The "Examples" button and its pop-up. The browser's own popover: Esc or a click outside closes it."""
     items = "".join(f'<li><button type="button" data-nv-example="{i}">{html.escape(q)}</button></li>'
                     for i, q in enumerate(EXAMPLES))
-    return ('<div class="nv-ex"><button type="button" class="nv-ex-open" popovertarget="nv-ex-pop" aria-haspopup="dialog" '
-            'aria-expanded="false">Examples</button><div id="nv-ex-pop" class="nv-ex-pop" popover role="dialog" '
+    return ('<div class="nv-ex"><button type="button" class="nv-ex-open nv-pop-open" popovertarget="nv-ex-pop" aria-haspopup="dialog" '
+            'aria-expanded="false">Examples</button><div id="nv-ex-pop" class="nv-ex-pop nv-pop" popover role="dialog" '
             f'aria-label="Example questions"><p>Pick a question to ask it</p><ul>{items}</ul></div></div>')
 
 
@@ -79,15 +79,19 @@ FONTS_HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
 # Gradio 6.30 sizes the Spaces iframe itself but stops growing it after a few quick grows (streaming,
 # font loads), so the page could not scroll. This reports the real content height to the parent instead.
 # It measures content-sized elements: main, .wrap and the columns stretch to the iframe and would feed back.
+# In that iframe 100vh is the whole page, not the window, so --nv-win holds a height to lay the Ask page out in.
 FIT_JS = """
 (() => {
   if (window.__nvFit) return; window.__nvFit = true;
+  if (window.parent !== window) document.documentElement.style.setProperty('--nv-win', Math.max(600, screen.availHeight - 200) + 'px');
   const measure = () => {
     const root = document.querySelector('.gradio-container');
     if (!root) return 0;
     let bottom = 0;
     for (const el of root.querySelectorAll('main .block, main button, main [role=tablist]')) {
-      if (el.offsetParent) bottom = Math.max(bottom, el.getBoundingClientRect().bottom);  // skip hidden tabs
+      if (!el.offsetParent) continue;  // a hidden tab
+      const inner = el.parentElement.closest('.nv-log, .nv-side');  // scrolls inside: what overflows takes no room
+      bottom = Math.max(bottom, (inner || el).getBoundingClientRect().bottom);
     }
     const foot = root.querySelector('footer');
     return Math.ceil(bottom - root.getBoundingClientRect().top + (foot ? foot.offsetHeight : 0) + 48);
@@ -122,6 +126,7 @@ MAP_HTML = """
     <input class="nv-map-find" type="search" list="nv-map-titles" placeholder="Find a paper by title"
            aria-label="Find a paper by title"><datalist id="nv-map-titles"></datalist>
     <button type="button" class="nv-map-reset">Reset view</button>
+    <button type="button" class="nv-map-size" aria-expanded="false">Expand</button>
   </div>
   <p class="nv-map-hint">Drag to turn, scroll to zoom, right-drag to pan. Click a paper or a topic.</p>
   <aside class="nv-map-card" hidden aria-live="polite"></aside>
@@ -135,20 +140,12 @@ element.addEventListener('click', e => {
   if (b) trigger('click', {entry: b.dataset.nvEntry});
 });
 """
-# the examples pop-up: placed under its button and kept inside the window; closed for business while an answer runs
+# the examples pop-up (POP_JS places it): closed for business while an answer runs
 EXAMPLES_JS = """
-const open = element.querySelector('.nv-ex-open'), pop = element.querySelector('.nv-ex-pop');
+const pop = element.querySelector('.nv-ex-pop');
 let hold = 0;  // after a pick, until the server's first update locks the input: one click, one question
 const busy = () => Date.now() < hold || !!document.querySelector('.nv-composer textarea:disabled');
 pop.addEventListener('beforetoggle', e => { if (e.newState === 'open' && busy()) e.preventDefault(); });
-pop.addEventListener('toggle', e => {
-  const on = e.newState === 'open';
-  open.setAttribute('aria-expanded', on);
-  if (!on) return;
-  const b = open.getBoundingClientRect(), wide = document.documentElement.clientWidth;
-  pop.style.left = Math.max(12, Math.min(b.right - pop.offsetWidth, wide - pop.offsetWidth - 12)) + window.scrollX + 'px';
-  pop.style.top = b.bottom + 6 + window.scrollY + 'px';
-});
 pop.addEventListener('click', e => {
   const b = e.target.closest('[data-nv-example]');
   if (!b) return;
@@ -162,17 +159,55 @@ HIST_CLEAR_JS = "(h) => (h && h.length && confirm('Clear all saved questions in 
 HISTORY_SECRET = os.getenv("HISTORY_SECRET", "ai-research-navigator-history")
 SAVED_STEPS = ("<div class='nv-steps-empty'>This chat was saved, so the steps behind its answers are not kept. "
                "Ask a new question to see them here.</div>")
-# A [n] in an answer is a link to #nv-cite-<turn>-<n>: hand it to the map instead of following it. Runs from the page
-# head, so it works (and the link stays harmless) even when the map could not load.
+# Pop-ups (.nv-pop) open under their button, inside the window. On the page, not on each part: the server may redraw them.
+POP_JS = """
+(() => {
+  if (window.__nvPop) return; window.__nvPop = true;
+  document.addEventListener('toggle', e => {
+    const pop = e.target;
+    if (!pop.classList || !pop.classList.contains('nv-pop')) return;
+    const open = document.querySelector(`[popovertarget="${pop.id}"]`), on = e.newState === 'open';
+    if (!open) return;
+    open.setAttribute('aria-expanded', on);
+    if (!on) return;
+    const b = open.getBoundingClientRect(), wide = document.documentElement.clientWidth;
+    pop.style.left = Math.max(12, Math.min(b.right - pop.offsetWidth, wide - pop.offsetWidth - 12)) + window.scrollX + 'px';
+    pop.style.top = b.bottom + 6 + window.scrollY + 'px';
+  }, true);  // toggle does not bubble
+})();
+"""
+# A [n] in an answer is a link to #nv-cite-<turn>-<n>: open it on the map (which listens for nv-cite) and find it in the
+# list beside the chat, instead of following it. Runs from the page head, so it works even when the map could not load.
+# The list may still show another answer: the same click asks the server for this one, so it waits for that.
 CITE_JS = """
 (() => {
   if (window.__nvCite) return; window.__nvCite = true;
+  let wait = null;
+  const reveal = (turn, n) => {
+    const li = document.querySelector(`.nv-refs-list[data-nv-turn="${turn}"] #nv-ref-${n}`);
+    if (!li) return false;
+    document.querySelectorAll('.nv-refs-list li.on').forEach(x => x.classList.remove('on'));
+    li.classList.add('on');
+    li.scrollIntoView({block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+    return true;
+  };
   document.addEventListener('click', e => {
     const a = e.target.closest && e.target.closest('a[href*="#nv-cite-"]');
     if (!a) return;
     e.preventDefault();
     const m = a.getAttribute('href').match(/#nv-cite-(\\d+)-(\\d+)/);
-    if (m) document.dispatchEvent(new CustomEvent('nv-cite', {detail: {turn: +m[1], n: +m[2]}}));
+    if (!m) return;
+    const turn = +m[1], n = +m[2], side = document.querySelector('.nv-side');
+    document.dispatchEvent(new CustomEvent('nv-cite', {detail: {turn, n}}));
+    if (wait) wait();
+    if (!side) return;
+    const tab = side.querySelector('[role=tab]');  // References is the first
+    if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+    const obs = new MutationObserver(() => look()), timer = setTimeout(() => wait && wait(), 8000);
+    wait = () => { obs.disconnect(); clearTimeout(timer); wait = null; };
+    const look = () => { if (reveal(turn, n)) wait && wait(); };
+    obs.observe(side, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-nv-turn']});
+    requestAnimationFrame(look);
   }, true);
 })();
 """
@@ -204,7 +239,7 @@ MAP_JS = r"""
     data = await new Promise(resolve => {
       const done = v => { obs.disconnect(); clearTimeout(timer); resolve(v); };
       const obs = new MutationObserver(() => { const d = readDomData(); if (d) done(d); });
-      obs.observe(document.querySelector('.nv-right') || document.body, {childList: true, subtree: true});
+      obs.observe(document.querySelector('.nv-band') || document.body, {childList: true, subtree: true});
       const timer = setTimeout(() => done(readDomData()), 12000);
     });
   }
@@ -232,7 +267,7 @@ MAP_JS = r"""
 
   // colour: papers on a teal ramp by recency (newest strongest), hubs in ink; a selection dims the rest
   const days = P.map(p => Date.parse(p.d) || 0).filter(Boolean);
-  // the same 14 days as the strip under the map, ending today (UTC): older papers stay pale
+  // the same 14 days as the bars beside the map, ending today (UTC): older papers stay pale
   const DAY = 864e5, now = new Date(), d1 = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const d0 = d1 - 13 * DAY;
   let pal = {};
@@ -296,9 +331,40 @@ MAP_JS = r"""
   root.graph = () => ({graph: Graph, selected: sel});  // for tests and the browser console
   Graph.d3Force('link').distance(l => l.hub ? 70 : 22).strength(l => l.hub ? 0.06 : 0.25 + (l.w || 0) * 0.3);
   Graph.d3Force('charge').strength(-14);
-  Graph.cameraPosition({x: 0, y: 0, z: 820});
+  // the camera distance at which every node is in view, looking at their middle from direction v (a unit vector),
+  // and that middle. Measured on both sides of the frame, since the band is far wider than it is high.
+  const fitFrom = (nodes, v, mid) => {
+    const W = Math.max(1, box.clientWidth), H = Math.max(1, box.clientHeight);
+    const tan = Math.tan((Graph.camera().fov || 40) * Math.PI / 360), room = Math.max(0.5, 1 - 56 / H);
+    const rl = Math.hypot(v[2], v[0]) || 1, r = [v[2] / rl, 0, -v[0] / rl];  // world up × v
+    const u = [v[1] * r[2] - v[2] * r[1], v[2] * r[0] - v[0] * r[2], v[0] * r[1] - v[1] * r[0]];
+    let dist = 0;
+    for (const n of nodes) {
+      const d = [n.x - mid.x, n.y - mid.y, n.z - mid.z], dot = w => d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+      dist = Math.max(dist, dot(v) + Math.abs(dot(u)) / (tan * room), dot(v) + Math.abs(dot(r)) / (tan * W / H * 0.94));
+    }
+    return dist;
+  };
+  const middle = nodes => {
+    const at = k => { const l = nodes.map(n => n[k]); return (l.reduce((a, b) => Math.min(a, b)) + l.reduce((a, b) => Math.max(a, b))) / 2; };
+    return {x: at('x'), y: at('y'), z: at('z')};
+  };
+  const lookAt = (mid, v, dist, t) => Graph.cameraPosition(
+    {x: mid.x + v[0] * dist, y: mid.y + v[1] * dist, z: mid.z + v[2] * dist}, mid, ms(t));
+  // the whole map, from the side where it fills the frame best: in the slim band that is where it looks flattest
+  const overview = (t = 900) => {
+    const nodes = hubs.concat(papers.filter(p => !p.ghost)), mid = middle(nodes);
+    let best = null;
+    for (const up of [0, 25, 50, 75]) for (let turn = 0; turn < 180; turn += 30) {
+      const a = up * Math.PI / 180, b = turn * Math.PI / 180;
+      const v = [Math.cos(a) * Math.sin(b), Math.sin(a), Math.cos(a) * Math.cos(b)], dist = fitFrom(nodes, v, mid);
+      if (!best || dist < best.dist * 0.97) best = {v, dist};
+    }
+    lookAt(mid, best.v, best.dist, t);
+  };
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
   const ms = t => calm.matches ? 0 : t;
+  overview(0);
   let fitted = false;
   Graph.onEngineStop(() => {
     if (fitted) return;
@@ -307,7 +373,7 @@ MAP_JS = r"""
       const open = sel, cite = waiting;  // picked while the map was still settling: keep it open
       showChat();
       if (cite) openCited(cite); else if (open) { open.hub ? openTopic(open.g) : openPaper(open.i); }
-    } else Graph.zoomToFit(ms(900), 30);
+    } else overview();
   });
   const repaint = () => { Graph.nodeVal(nodeVal).nodeColor(nodeColor).linkColor(Graph.linkColor()).linkWidth(Graph.linkWidth()).linkVisibility(Graph.linkVisibility()); };
 
@@ -382,7 +448,7 @@ MAP_JS = r"""
     if (b.dataset.i) openPaper(+b.dataset.i);
     else if (b.dataset.g) openTopic(+b.dataset.g);
   });
-  root.querySelector('.nv-map-reset').addEventListener('click', () => { clear(); Graph.zoomToFit(ms(900), 30); });
+  root.querySelector('.nv-map-reset').addEventListener('click', () => { clear(); overview(); });
   const go = () => {
     const q = find.value.trim().toLowerCase();
     if (!q) return;
@@ -392,20 +458,28 @@ MAP_JS = r"""
   };
   find.addEventListener('change', go);
   find.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  // topic chips under the map fly to that topic; a day in the strip under the map lights that day's papers
+  // a day in the bars beside the map lights that day's papers
   const pick = e => {
-    const d = e.target.closest('[data-nv-day]');
-    if (d) { e.preventDefault(); openDay(d.dataset.nvDay, d.dataset.nvLabel); return; }
-    const b = e.target.closest('[data-nv-topic]');
-    if (!b) return;
-    openTopic(+b.dataset.nvTopic);
-    root.scrollIntoView({behavior: 'smooth', block: 'center'});
+    const d = e.target.closest && e.target.closest('[data-nv-day]');
+    if (d) { e.preventDefault(); openDay(d.dataset.nvDay, d.dataset.nvLabel); }
   };
   document.addEventListener('click', pick);
   document.addEventListener('keydown', e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-nv-day]')) pick(e);
-    else if (e.key === 'Escape' && !card.hidden) clear();
+    else if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector(':popover-open')) {
+      if (!card.hidden) clear(); else if (root.classList.contains('big')) resize(false);
+    }
   });
+  // slim by default, so the chat fits under it; Expand gives it most of the window
+  const sizer = root.querySelector('.nv-map-size');
+  function resize(big) {
+    root.classList.toggle('big', big);
+    sizer.textContent = big ? 'Collapse' : 'Expand'; sizer.setAttribute('aria-expanded', big);
+    fit();
+    if (sel) fly(sel); else if (fitted && !lit) { if (cur.size) frame([...cur.keys()].map(id => papers[id])); else overview(); }
+    root.scrollIntoView({block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth'});
+  }
+  sizer.addEventListener('click', () => resize(!root.classList.contains('big')));
 
   // ---- the chat's focus: the server leaves a small JSON after every answer (chat_view.focus_payload)
   let chat = null, activeTurn = 0, waiting = null;
@@ -440,13 +514,9 @@ MAP_JS = r"""
   // look at a set of nodes from the side the camera is already on, close enough to fill the view
   function frame(nodes) {
     if (!nodes.length) return;
-    const mid = k => nodes.reduce((s, n) => s + n[k], 0) / nodes.length;
-    const c = {x: mid('x'), y: mid('y'), z: mid('z')}, cam = Graph.camera();
-    const R = Math.max(40, ...nodes.map(n => Math.hypot(n.x - c.x, n.y - c.y, n.z - c.z)));
-    const half = (cam.fov || 40) * Math.PI / 360, aspect = Math.min(1, box.clientWidth / Math.max(1, box.clientHeight));
-    const dist = Math.max(150, 1.2 * R / Math.sin(Math.atan(Math.tan(half) * aspect)));
-    const v = [cam.position.x - c.x, cam.position.y - c.y, cam.position.z - c.z], len = Math.hypot(...v) || 1;
-    Graph.cameraPosition({x: c.x + v[0] / len * dist, y: c.y + v[1] / len * dist, z: c.z + v[2] / len * dist}, c, ms(1100));
+    const mid = middle(nodes), at = Graph.camera().position;
+    const v = [at.x - mid.x, at.y - mid.y, at.z - mid.z], len = Math.hypot(...v) || 1, dir = v.map(k => k / len);
+    lookAt(mid, dir, Math.max(150, fitFrom(nodes, dir, mid)), 1100);
   }
   function showChat() {
     const turns = chat ? chat.turns : [];
@@ -471,7 +541,7 @@ MAP_JS = r"""
     clear();
     if (!fitted) return;
     if (cur.size) frame([...cur.keys()].map(id => papers[id]));
-    else if (!trail.size) Graph.zoomToFit(ms(900), 30);
+    else if (!trail.size) overview();
   }
   function followChat() {
     const next = readChat();
@@ -493,11 +563,7 @@ MAP_JS = r"""
     const p = r && byUrl.get(r.u);
     if (p) openPaper(p.i);
   }
-  document.addEventListener('nv-cite', e => {
-    openCited(e.detail);
-    const seen = root.getBoundingClientRect();
-    if (seen.bottom < 80 || seen.top > window.innerHeight - 80) root.scrollIntoView({behavior: calm.matches ? 'auto' : 'smooth', block: 'center'});
-  });
+  document.addEventListener('nv-cite', e => openCited(e.detail));
 
   // topic names float over their hubs as HTML, so they stay crisp and clickable
   const rank = T.map((t, g) => g).sort((a, b) => T[b].size - T[a].size);
@@ -511,10 +577,12 @@ MAP_JS = r"""
   });
   const top = new Set(rank.slice(0, 14));
   const sizes = [];  // each name's width and height, measured once it is first shown
+  const bar = root.querySelector('.nv-map-bar');
+  let barEnd = 0;
   const place = () => {
     const cam = Graph.camera(), f = cam.position.clone(), W = box.clientWidth, H = box.clientHeight;
     cam.getWorldDirection(f);
-    const taken = [[0, 0, W, 48]];  // the search bar; then every name placed so far
+    const taken = [[0, 0, barEnd, 48]];  // the search bar; then every name placed so far
     // the open topic first, then the largest: a name that would cover one already placed is left out
     const open = sel && sel.hub ? [sel.g] : [];
     for (const g of open.concat(rank)) {
@@ -550,8 +618,9 @@ MAP_JS = r"""
   // size to the box; pause drawing while the map is hidden or scrolled away
   const fit = () => {
     if (!box.clientWidth) return;
-    root.classList.toggle('narrow', box.clientWidth < 620);
+    root.classList.toggle('narrow', root.clientWidth < 620);
     sizes.length = 0;
+    barEnd = box.offsetLeft ? 0 : bar.lastElementChild.offsetLeft + bar.lastElementChild.offsetWidth + 16;  // beside or over
     Graph.width(box.clientWidth).height(box.clientHeight);
   };
   new ResizeObserver(fit).observe(box); fit();
@@ -778,15 +847,38 @@ CSS = """
   letter-spacing:-0.01em; color:var(--ink); margin:0; }
 .nv-masthead p { font-size:15px; color:var(--graphite); margin:0; max-width:68ch; }
 
-/* the Ask desk: the chat gets the larger part, on the left; the map it moves and the references are on the right */
-.nv-desk { gap:28px !important; align-items:flex-start !important; }
-.nv-chat { gap:10px !important; }
-.nv-right { gap:14px !important; }
-@media (min-width: 961px) { .nv-chat { position:sticky; top:12px; } }
-/* stacked (tablets, phones): the chat, then the map, then the references */
+/* the Ask page: the map and the stats on top, the chat and its references below, both rows split 75/25. Heights come
+   from the window (--nv-win: FIT_JS sets it inside the Spaces frame, where 100vh is the whole page), never from the
+   content: the page keeps its size while the chat, the references and the summaries grow inside it. */
+.nv-ask-page { --band:clamp(180px, calc(var(--nv-win, 100vh) * .25), 260px); gap:16px !important; }
+.nv-band, .nv-work { display:grid !important; grid-template-columns:minmax(0, 3fr) minmax(250px, 1fr); gap:20px !important; }
+.nv-band > *, .nv-work > * { min-width:0 !important; width:auto !important; }
+.nv-band { align-items:start !important; }
+.nv-band > .column { gap:0 !important; }
+.dark .nv-ask-page { color-scheme:dark; }  /* dark scrollbars */
+.nv-data { display:none !important; }  /* hidden data for the map's script */
+.nv-work { height:clamp(400px, calc(var(--nv-win, 100vh) - var(--band) - 175px), 720px); align-items:stretch !important; }
+.nv-chat { gap:10px !important; height:100%; min-height:0; flex-wrap:nowrap !important; }
+.nv-chat > * { flex:0 0 auto !important; }
+.nv-chat > .nv-log { flex:1 1 0 !important; min-height:0 !important; }
+/* the side panel: as tall as the chat column, whatever is in it; its tabs stay put and what is under them scrolls */
+.nv-side { height:100%; min-height:0; overflow:hidden; border:1px solid var(--rule); border-radius:4px;
+  background:var(--field); }
+.nv-side > .tabs { height:100%; min-height:0; display:flex; flex-direction:column; gap:0 !important; }
+.nv-side .tab-wrapper { flex:none; padding:0 6px !important; margin:0 !important; }
+.nv-side .tab-wrapper button { font-size:13px !important; padding:0 8px !important; }
+.nv-side .tabitem { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; border:none !important;
+  padding:12px 14px !important; scrollbar-width:thin; }
+.nv-side .tabitem > .column { gap:10px !important; }
+.nv-side-empty { font-size:14px; line-height:1.5; color:var(--graphite); margin:0; }
+/* narrow windows and phones: the chat first, then the panel, then the map and the stats */
 @media (max-width: 960px) {
-  .nv-desk:has(> .nv-chat) { flex-direction:column !important; flex-wrap:nowrap !important; }
-  .nv-desk > .nv-chat, .nv-desk > .nv-right { width:100% !important; min-width:0 !important; }
+  .nv-band { order:2; }
+  .nv-band, .nv-work { grid-template-columns:minmax(0, 1fr); }
+  .nv-work { height:auto; }
+  .nv-chat { height:560px; }
+  .nv-side { height:440px; }
+  .nv-map:not(.big) { height:320px; }  /* its controls and the paper card lie over it here */
 }
 .nv-chat-head { align-items:center !important; justify-content:space-between !important; flex-wrap:nowrap !important;
   gap:12px !important; }
@@ -796,11 +888,11 @@ CSS = """
 /* the example questions: a small panel that opens under its button, over the page */
 .nv-chat-head > .nv-ex-box { flex:0 0 auto !important; width:auto !important; overflow:visible !important; }
 .nv-chat-head:has(.nv-meter.full) .nv-ex-box { display:none !important; }  /* a full chat takes no more questions */
-.nv-ex-open { font:inherit; font-size:13px; line-height:1.5; padding:6px 14px; border:1px solid var(--rule); border-radius:6px;
+.nv-pop-open { font:inherit; font-size:13px; line-height:1.5; padding:6px 14px; border:1px solid var(--rule); border-radius:6px;
   background:var(--field); color:var(--ink); cursor:pointer; white-space:nowrap; }
-.nv-ex-open:hover, .nv-ex-open[aria-expanded=true] { border-color:var(--kept); }
+.nv-pop-open:hover, .nv-pop-open[aria-expanded=true] { border-color:var(--kept); }
 .nv-chat:has(.nv-ask textarea:disabled) .nv-ex-open { opacity:.5; cursor:default; }
-.nv-ex-pop { position:absolute; inset:auto; margin:0; box-sizing:border-box; width:min(400px, calc(100vw - 24px));
+.nv-pop { position:absolute; inset:auto; margin:0; box-sizing:border-box; width:min(400px, calc(100vw - 24px));
   max-height:min(70vh, 520px); overflow-y:auto; padding:12px 6px 6px; border:1px solid var(--rule); border-radius:6px;
   background:var(--field); color:var(--ink); box-shadow:0 10px 30px rgb(0 0 0 / .18); }
 .nv-ex-pop p { margin:0 10px 6px; font-size:13px; color:var(--graphite); }
@@ -809,21 +901,22 @@ CSS = """
 .nv-ex-pop li button { display:block; width:100%; padding:10px; border:none; border-radius:4px; background:none; text-align:left;
   font-family:var(--serif); font-size:16px; font-weight:400; line-height:1.35; color:var(--ink); cursor:pointer; }
 .nv-ex-pop li button:hover { background:color-mix(in srgb, var(--kept) 10%, transparent); }
-.nv-ex-open:focus-visible, .nv-ex-pop li button:focus-visible { outline:2px solid var(--kept); outline-offset:-2px; }
+.nv-pop-open:focus-visible, .nv-ex-pop li button:focus-visible { outline:2px solid var(--kept); outline-offset:-2px; }
 .nv-meter { display:grid; gap:5px; font-size:13px; line-height:1.4; color:var(--graphite); }
 .nv-meter .rail { height:3px; border-radius:2px; background:var(--rule); overflow:hidden; max-width:220px; }
 .nv-meter .rail i { display:block; height:100%; background:var(--kept); }
 .nv-meter.warn, .nv-meter.full { color:var(--ink); font-weight:600; }
 .nv-meter.warn .rail i, .nv-meter.full .rail i { background:var(--dropped); }
-/* as tall as fits with the input under it; the cap also holds on Spaces, where the page's frame grows with its content */
-.nv-log { height:clamp(420px, calc(100vh - 325px), 720px) !important; border:1px solid var(--rule) !important;
+/* takes the height the input leaves; long lines stay readable in the wide column */
+.nv-log { height:auto !important; border:1px solid var(--rule) !important;
   border-radius:4px !important; background:var(--field) !important; }
 .nv-log .top-panel { display:none !important; }  /* its Clear only empties the view: "New chat" ends the session */
 /* the empty chat: the welcome with its one example right under it */
 .nv-log .placeholder-content { justify-content:center !important; gap:18px !important; }
-.nv-log .placeholder-content > * { flex:0 0 auto !important; height:auto !important; margin:0 !important;
-  padding:0 16px !important; }
-.nv-log .examples { grid-template-columns:minmax(0, 560px) !important; }
+.nv-log .placeholder-content > * { flex:0 0 auto !important; height:auto !important; margin:0 auto !important;
+  padding:0 16px !important; width:min(100%, 640px) !important; max-width:none !important; box-sizing:border-box; }
+.nv-log .examples { grid-template-columns:minmax(0, 1fr) !important; }
+.nv-log .message-wrap { width:100%; max-width:860px; margin-inline:auto; }
 .nv-log .message, .nv-log .message * { color:var(--ink); }
 .nv-composer .nv-ask { padding:0 !important; }
 .nv-composer .nv-ask textarea { border:1px solid var(--rule) !important; border-radius:4px !important; }
@@ -839,11 +932,15 @@ CSS = """
 .nv-gate p { font-size:15px; line-height:1.5; color:var(--ink); margin:0; }
 .nv-chat:has(.nv-gate.closed) .nv-ex-box { display:none !important; }
 .nv-door { gap:10px !important; }
+.nv-gate-box:not(:has(.nv-gate)) { display:none !important; }  /* nothing to say: leave no gap */
 .gradio-container .nv-login { align-self:flex-start; width:auto !important; flex:0 0 auto !important; }
+/* at the end of the tab row, where it takes no height from the chat; on narrow windows that corner has the tabs' menu */
+@media (min-width: 961px) { button.nv-login { align-self:flex-end !important; position:relative; z-index:2; margin-bottom:-46px !important; } }
 .nv-full-box button.secondary { border:1px solid var(--rule) !important; }
 .nv-full { font-size:15px; line-height:1.5; color:var(--ink); margin:0; }
-.nv-refs-for { font-size:13px; color:var(--graphite); margin:2px 0 0; overflow-wrap:anywhere; }
-.nv-refs-for q { font-family:var(--serif); font-size:15px; color:var(--ink); }
+.nv-refs-for { font-size:13px; line-height:1.4; color:var(--graphite); margin:0; overflow:hidden; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.nv-refs-for q { font-family:var(--serif); font-size:14px; color:var(--ink); }
 .nv-more, .nv-more button { border:1px solid var(--rule) !important; }
 .nv-flush, .nv-flush .html-container { padding:0 !important; }
 /* question boxes: the chat and keyword search */
@@ -967,6 +1064,24 @@ CSS = """
 .nv-warn { margin:0 0 10px; padding:8px 12px; font-size:15px; line-height:1.5; color:var(--ink);
   border-left:3px solid var(--dropped); background:color-mix(in srgb, var(--dropped) 9%, transparent); }
 
+/* the same references beside the chat: a title, where it is from and how well it matches; the summary opens on a click */
+.nv-refs-list .nv-refs { margin-top:2px; }
+.nv-refs-list .nv-refs .nv-count { font-size:12px; }
+.nv-refs-list li { grid-template-columns:2rem minmax(0, 1fr); padding:10px 0; scroll-margin:8px; }
+.nv-refs-list li .n, .nv-refs-list li .t { font-size:15px; line-height:1.35; overflow-wrap:anywhere; }
+.nv-refs-list .m { font-size:12px; }
+.nv-refs-list .nv-score { margin:5px 0 0; font-size:12px; }
+.nv-refs-list li > div { display:flow-root; }
+.nv-refs-list .nv-score:not(.low) { float:right; }  /* on the Summary line; a low match says more and takes its own */
+.nv-refs-list details { margin-top:5px; }
+.nv-refs-list summary { cursor:pointer; font-size:12px; color:var(--graphite); }
+.nv-refs-list summary:hover { color:var(--ink); }
+.nv-refs-list .d { font-size:14px; line-height:1.5; margin:4px 0 6px; }
+.nv-refs-list .nv-topic { margin-left:0; max-width:100%; }
+.nv-refs-list .nv-warn { font-size:13px; padding:7px 10px; }
+.nv-refs-list li.on { background:color-mix(in srgb, var(--kept) 12%, transparent); box-shadow:-14px 0 0 color-mix(in srgb, var(--kept) 12%, transparent),
+  14px 0 0 color-mix(in srgb, var(--kept) 12%, transparent), inset 0 1px 0 var(--kept); }
+
 /* result rows (the Browse tab) */
 .nv-rows { max-width:860px; }
 .nv-rows .nv-count { font-size:15px; color:var(--graphite); margin:4px 0 8px; }
@@ -1015,15 +1130,24 @@ CSS = """
 .nv-about code { font-size:.9em; background:color-mix(in srgb, var(--rule) 45%, transparent); padding:0 4px;
   border-radius:3px; white-space:normal; word-break:break-word; }
 
-/* the landing: until the first answer, the map's trend strip and topics sit under it */
-.nv-land-side { gap:0 !important; }
-.nv-land-h { font-family:var(--serif); font-weight:500; font-size:21px; color:var(--ink); margin:0; }
-.nv-land-note { font-size:13px; color:var(--graphite); margin:2px 0 12px; max-width:68ch; }
-.nv-map-intro { margin-top:20px; }
-
-/* the trend strip in the right pane: papers per day, coloured on the map's own recency ramp */
-.nv-trend { margin-top:0; }
-.nv-trend > .nv-trend-line:first-child { margin-top:0; }
+/* the stats beside the map: two numbers, then papers per day, coloured on the map's own recency ramp */
+.nv-stats { height:var(--band); display:flex; flex-direction:column; gap:8px; }
+.nv-stats dl { display:grid; grid-template-columns:1fr 1fr; gap:0 14px; margin:0; }
+.nv-stats dt { font-size:12px; line-height:1.4; color:var(--graphite); }
+.nv-stats dd { margin:0; font-family:var(--serif); font-size:27px; line-height:1.2; font-weight:500; color:var(--ink);
+  font-variant-numeric:tabular-nums; }
+.nv-stats dd.by { font-family:inherit; font-size:12px; font-weight:400; color:var(--graphite); }
+.nv-stats .nv-chart { flex:1 1 auto; display:flex; flex-direction:column; min-height:60px; }
+.nv-stats .nv-bars { flex:1 1 auto; height:auto; min-height:36px; }
+.nv-stats-none { flex:1 1 auto; font-size:14px; line-height:1.5; color:var(--ink); margin:0; }
+.nv-stats-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; line-height:1.35;
+  color:var(--graphite); }
+.nv-stats-foot .nv-pop-open { padding:3px 10px; font-size:12px; }
+.nv-days { width:min(320px, calc(100vw - 24px)); padding:14px 16px; }
+.nv-days p { font-size:13px; line-height:1.5; margin:0 0 8px; }
+.nv-days table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
+.nv-days table, .nv-days tr, .nv-days td, .nv-days th { border:none !important; }
+.nv-days td, .nv-days th { padding:3px 10px 3px 0 !important; text-align:left; border-top:1px solid var(--rule) !important; }
 .nv-chart { position:relative; }
 .nv-bars { position:relative; display:flex; align-items:flex-end; gap:3px; height:56px;
   border-bottom:1px solid var(--graphite); }
@@ -1043,22 +1167,9 @@ CSS = """
 .nv-bar:hover .tip, .nv-bar:focus-visible .tip { display:block; }
 .nv-xlabs { display:flex; justify-content:space-between; gap:8px; margin-top:4px; font-size:12px;
   color:var(--graphite); }
-.nv-xlabs .mid { text-align:center; }
-.nv-trend-line { font-family:var(--serif); font-size:17px; line-height:1.55; color:var(--ink);
-  margin:12px 0 2px; max-width:68ch; }
-.nv-chart-table { margin-top:4px; font-size:13px; color:var(--graphite); }
-.nv-chart-table summary { cursor:pointer; }
-.nv-chart-table table { border-collapse:collapse; margin-top:6px; font-variant-numeric:tabular-nums; }
-.nv-chart-table td, .nv-chart-table th { padding:2px 14px 2px 0; text-align:left; }
-.nv-topics { display:flex; flex-wrap:wrap; gap:8px; margin:0; padding:0; list-style:none; }
-.nv-topics button { display:inline-flex; align-items:center; max-width:100%; text-align:left;
-  font-size:13px; padding:5px 10px; border:1px solid var(--rule); border-radius:999px;
-  background:var(--field); color:var(--ink); cursor:pointer; }
-.nv-topics button:hover { border-color:var(--kept); }
-.nv-topics button span { color:var(--graphite); margin-left:6px; font-variant-numeric:tabular-nums; }
-
-.nv-map { position:relative; height:clamp(420px, 60vh, 640px); border:1px solid var(--rule); border-radius:4px; overflow:hidden;
+.nv-map { position:relative; height:var(--band); border:1px solid var(--rule); border-radius:4px; overflow:hidden;
   background:var(--paper); }
+.nv-map.big { height:clamp(420px, calc(var(--nv-win, 100vh) * .7), 640px); }
 .nv-map-canvas { position:absolute; inset:0; }
 .nv-map-labels { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
 .nv-map-label { position:absolute; left:0; top:0; pointer-events:auto; cursor:pointer; white-space:nowrap;
@@ -1071,17 +1182,25 @@ CSS = """
   font-size:12px; line-height:18px; font-weight:700; font-variant-numeric:tabular-nums; }
 .nv-map-num.ghost { border-style:dashed; }
 .nv-map-num:hover { background:var(--c); color:var(--paper); }
-.nv-map-bar { position:absolute; top:10px; left:10px; right:10px; display:flex; gap:8px; z-index:2;
+.nv-map-bar { position:absolute; top:10px; left:10px; right:10px; display:flex; align-items:center; gap:8px; z-index:2;
   pointer-events:none; }
 .nv-map-bar > * { pointer-events:auto; }
 /* .narrow is set by the script from the map's own width, which the window's width no longer tells */
-.nv-map:not(.narrow):has(.nv-map-card:not([hidden])) .nv-map-bar { right:360px; }  /* beside the open card */
+.nv-map.big:not(.narrow):has(.nv-map-card:not([hidden])) .nv-map-bar { right:360px; }  /* beside the open card */
+.nv-map-bar button, .nv-ex-open { margin:0 !important; }
+/* the slim band has no height to spare: the controls get a column of their own, and the map the rest */
+.nv-map:not(.narrow):not(.big) .nv-map-bar { right:auto; width:210px; flex-wrap:wrap; }
+.nv-map:not(.narrow):not(.big) .nv-map-bar input { flex:1 0 100%; }
+.nv-map:not(.narrow):not(.big) .nv-map-bar button { flex:1 1 auto; }
+.nv-map:not(.narrow):not(.big) .nv-map-canvas, .nv-map:not(.narrow):not(.big) .nv-map-labels { left:230px; }
+.nv-map:not(.narrow):not(.big) .nv-map-hint { width:200px; line-height:1.4; }
 .nv-map-find { flex:0 1 320px; min-width:0; font-size:14px; padding:6px 10px; border:1px solid var(--rule);
   border-radius:4px; background:var(--field); color:var(--ink); }
-.nv-map-reset { font-size:13px; padding:6px 12px; border:1px solid var(--rule); border-radius:4px;
+.nv-map-reset, .nv-map-size { font-size:13px; padding:6px 12px; border:1px solid var(--rule); border-radius:4px;
   background:var(--field); color:var(--ink); cursor:pointer; white-space:nowrap; }
 .nv-map-hint { position:absolute; left:10px; bottom:8px; margin:0; font-size:12px; color:var(--graphite);
   pointer-events:none; z-index:2; }
+.nv-map.narrow .nv-map-hint { display:none; }
 .nv-map-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; margin:0;
   font-family:var(--serif); font-size:17px; color:var(--graphite); text-align:center; padding:24px; }
 .nv-map-msg[hidden] { display:none; }
@@ -1105,6 +1224,7 @@ a.nv-map-title:hover { text-decoration:underline; text-decoration-color:var(--ke
   font-family:var(--serif); font-size:15px; line-height:1.35; color:var(--ink); }
 .nv-map-card li button:hover { color:var(--kept); }
 .nv-map-card li span { display:block; font-size:12px; color:var(--graphite); margin-top:2px; }
+.nv-map:not(.big) .nv-map-title { font-size:16px; }
 .nv-map .scene-tooltip { font-family:inherit; font-size:13px; line-height:1.4; max-width:320px; white-space:normal;
   padding:6px 9px; border-radius:4px; background:var(--ink) !important; color:var(--paper) !important; }
 
@@ -1121,7 +1241,7 @@ a.nv-map-title:hover { text-decoration:underline; text-decoration-color:var(--ke
   border:1px solid var(--rule); border-radius:4px; cursor:pointer; }
 .nv-theme select:focus-visible { outline:2px solid var(--kept); outline-offset:2px; }
 
-/* the past chats, under the chat */
+/* the past chats, in the side panel */
 button.nv-hist-clear { border:1px solid var(--rule) !important; padding:3px 10px !important; font-size:13px; }
 .nv-hist-empty { font-size:13px; color:var(--graphite); margin:4px 0 0; }
 .nv-hist details { margin:2px 0; }
@@ -1140,6 +1260,7 @@ button.nv-hist-clear { border:1px solid var(--rule) !important; padding:3px 10px
 .nv-hist-q:focus-visible { outline:2px solid var(--kept); outline-offset:1px; }
 
 /* the Post tab: pick list on the left, the editable post on the right */
+.nv-desk { gap:28px !important; align-items:flex-start !important; }
 .nv-post-head { font-size:15px; color:var(--graphite); margin:4px 0 8px; max-width:60ch; }
 .nv-picks label { align-items:flex-start !important; width:100%; padding:8px 4px !important;
   border-top:1px solid var(--rule); border-radius:0 !important; background:transparent !important; }
@@ -1158,9 +1279,6 @@ button.nv-hist-clear { border:1px solid var(--rule) !important; padding:3px 10px
 .nv-post-note { font-size:13px; color:var(--graphite); margin:6px 0 0; max-width:68ch; }
 
 @media (max-width: 640px) {
-  .nv-map { height:300px; }
-  .nv-map-hint { display:none; }
-  .nv-xlabs .mid { display:none; }
   .nv-about table, .nv-about tbody, .nv-about tr, .nv-about td { display:block; width:auto !important; }
   .nv-about thead { display:none; }
   .nv-about tr { padding:12px 0; border-bottom:1px solid var(--rule) !important; }
@@ -1169,7 +1287,6 @@ button.nv-hist-clear { border:1px solid var(--rule) !important; padding:3px 10px
   .nv-about td:nth-child(3) { padding-top:6px !important; }
   .nv-masthead h1 { font-size:24px; }
   .nv-ask textarea { font-size:17px !important; }
-  .nv-log { height:420px !important; }
   .nv-item .t { font-size:17px; }
 }
 """
@@ -1240,31 +1357,27 @@ def _meta(source: str, source_type: str, published: str, upvotes: int = 0, extra
 
 def masthead_html(store: CorpusStore) -> str:
     s = store.stats()
-    if not s["total"]:
-        line = ("The collection is being gathered. This takes a few minutes after the app starts; "
-                "Keyword search and the assistant will work once it is ready.")
-    else:
-        line = (f"{s['total']:,} papers and posts from arXiv, Hugging Face Daily Papers and AI lab blogs, "
-                f"updated {ago(s['last_refresh'])}.")
+    line = ("The collection is being gathered. This takes a few minutes after the app starts." if not s["total"] else
+            f"From arXiv, Hugging Face Daily Papers and AI lab blogs, updated {ago(s['last_refresh'])}.")
     options = "".join(f'<option value="{v}">{label}</option>' for v, label in THEMES)
     menu = (f'<label class="nv-theme">Theme <select class="nv-theme-pick" aria-label="Colour theme">{options}'
             f'</select></label>')
     return f'<header class="nv-masthead"><h1>AI Research Navigator</h1><p>{line}</p>{menu}</header>'
 
 
-# ---------------------------------------------------------------- landing: stats, papers per day, topics
+# ---------------------------------------------------------------- the stats beside the map
 def _week_change(week: int, prev: int) -> str:
     if not prev:
         return "the first week collected" if week else ""
     diff = week - prev
     if diff == 0:
-        return f"same as the week before ({prev:,})"
+        return "same as last week"
     pct = round(abs(diff) / prev * 100)
-    return f"{'up' if diff > 0 else 'down'} {pct}% on the week before ({prev:,})"
+    return f"{'up' if diff > 0 else 'down'} {pct}% on last week"
 
 
 def papers_chart(days: list[tuple[date, int, int]]) -> str:
-    """Papers per publication day as HTML bars (they keep real text sizes at any width), with a table view."""
+    """Papers per publication day as HTML bars (they keep real text sizes at any width)."""
     if not days:
         return ""
     top = max(1, max(p for _, p, _ in days))
@@ -1281,59 +1394,48 @@ def papers_chart(days: list[tuple[date, int, int]]) -> str:
                     f'data-nv-day="{d.isoformat()}" data-nv-label="{label}" aria-label="{tip}. Show on the map">'
                     f'<i style="height:{max(4, 100 * papers / top) if papers else 0:.1f}%;--tone:{tone}%"></i>'
                     f'<span class="tip">{tip}</span></span>')
-    xlabs = (f'<span>{days[0][0].strftime("%-d %b")}</span><span class="mid">older days paler, '
-             f'newer stronger</span><span>{today.strftime("%-d %b")}</span>')
+    xlabs = (f'<span>{days[0][0].strftime("%-d %b")}</span><span>{today.strftime("%-d %b")}</span>')
     total = sum(p for _, p, _ in days)
     best = max(days, key=lambda x: x[1])
-    rows_ = "".join(f"<tr><td>{d.strftime('%a %-d %b')}</td><td>{p:,}</td><td>{b:,}</td></tr>"
-                    for d, p, b in reversed(days))
     return (f'<div class="nv-chart" role="group" aria-label="{total:,} papers over the last {n} days, '
             f'busiest on {best[0].strftime("%-d %b")} with {best[1]:,}">'
-            f'<div class="nv-bars">{"".join(bars)}</div><div class="nv-xlabs">{xlabs}</div></div>'
-            f'<details class="nv-chart-table"><summary>Show as a table</summary><table><thead><tr><th>Day</th>'
-            f'<th>Papers</th><th>Blog posts</th></tr></thead><tbody>{rows_}</tbody></table></details>')
+            f'<div class="nv-bars">{"".join(bars)}</div><div class="nv-xlabs">{xlabs}</div></div>')
 
 
-def map_intro_html(topics: list[dict]) -> str:
-    """The caption under the research map, with the largest topics as fly-to chips."""
-    biggest = sorted(enumerate(topics), key=lambda gt: -gt[1]["size"])[:8]
-    chips = "".join(f'<li><button type="button" class="nv-dot" style="--c:{topic_var(t.get("slot"))}" '
-                    f'data-nv-topic="{g}">{html.escape(t["label"])}<span>{t["size"]:,}</span></button></li>'
-                    for g, t in biggest)
-    pick = f' Pick a topic to fly there:</p><ul class="nv-topics">{chips}</ul>' if chips else "</p>"
-    return (f'<section class="nv-map-intro"><h2 class="nv-land-h">Map of the papers</h2><p class="nv-land-note">'
-            f'Every paper is a point, placed by what it is about. Papers on the same subject cluster around a '
-            f'topic, named by its most typical title words. Related topics are grouped into fields that share a '
-            f'colour; older papers are paler.{pick}</section>')
+def _days_table(days: list[tuple[date, int, int]]) -> str:
+    rows_ = "".join(f"<tr><td>{d.strftime('%a %-d %b')}</td><td>{p:,}</td><td>{b:,}</td></tr>"
+                    for d, p, b in reversed(days))
+    return f"<table><thead><tr><th>Day</th><th>Papers</th><th>Blog posts</th></tr></thead><tbody>{rows_}</tbody></table>"
 
 
-def landing_html(stats: dict) -> str:
-    """What the landing says while the collection is empty; once it has items, the map and strip speak."""
+def stats_html(stats: dict) -> str:
+    """The panel beside the map: the collection's size, this week's papers, and the last 14 days as bars that light a
+    day's papers on the map. The day-by-day numbers wait in a pop-up."""
     if not stats["total"]:
         return ('<p class="nv-hint">The collection is being gathered. The map of its papers and the new '
                 'papers per day appear here once it is ready.</p>')
-    return ""
-
-
-def trend_html(stats: dict) -> str:
-    """The papers-per-day strip under the map, and one sentence on how this week compares with the last."""
-    if not stats["total"]:
-        return ""
-    days = stats["days"]
-    week, prev = stats["week"], stats["prev_week"]
-    change = _week_change(week, prev)
-    line = f"{_plural(week, 'new paper')} in the last 7 days" + (f", {change}" if change else "") + "."
+    days, week = stats["days"], stats["week"]
+    n = len(days)
     best = max(days, key=lambda x: x[1])
-    if not best[1]:  # nothing in the window: say so plainly instead of drawing an empty strip
+    if best[1]:
+        chart = papers_chart(days)
+        line = f"Busiest day: {best[0].strftime('%A %-d %B')}, with {_plural(best[1], 'paper')}."
+    else:  # nothing in the window: say so plainly instead of drawing empty bars
         newest = stats.get("newest")
         since = f" The newest is from {newest.strftime('%A %-d %B')}." if newest else ""
-        return (f'<section class="nv-trend" aria-label="New papers per day, last {len(days)} days">'
-                f'<p class="nv-trend-line">No new papers in the last {len(days)} days.{since}</p>'
-                f'<p class="nv-land-note">The Sources tab shows when the collection was last updated.</p></section>')
-    line += f" Busiest day: {best[0].strftime('%A %-d %B')}, with {_plural(best[1], 'paper')}."
-    return (f'<section class="nv-trend" aria-label="New papers per day, last {len(days)} days">'
-            f'{papers_chart(days)}<p class="nv-trend-line">{line}</p><p class="nv-land-note">By publication '
-            f'date; arXiv announces nothing at weekends. Pick a day to see its papers on the map.</p></section>')
+        chart = f'<p class="nv-stats-none">No new papers in the last {n} days.{since}</p>'
+        line = "The Sources tab shows when the collection was last updated."
+    items = f"{_plural(stats['papers'], 'paper')} and {_plural(stats['posts'], 'blog post')}"
+    details = (f'<button type="button" class="nv-pop-open" popovertarget="nv-days-pop" aria-haspopup="dialog" '
+               f'aria-expanded="false">Details</button><div id="nv-days-pop" class="nv-pop nv-days" popover role="dialog" '
+               f'aria-label="New papers per day"><p>{items} in the collection. {line}</p><p>By publication date; arXiv '
+               f'announces nothing at weekends. In the bars, newer days have a stronger colour, like the papers on the '
+               f'map.</p>{_days_table(days)}</div>')
+    return (f'<section class="nv-stats" aria-label="The collection, and new papers over the last {n} days">'
+            f'<dl><div><dt>In the collection</dt><dd>{stats["total"]:,}</dd></div>'
+            f'<div><dt>New papers, 7 days</dt><dd>{week:,}</dd><dd class="by">{_week_change(week, stats["prev_week"])}</dd>'
+            f'</div></dl>{chart}<div class="nv-stats-foot"><span>Pick a day to see it on the map</span>{details}</div>'
+            f'</section>')
 
 
 # ---------------------------------------------------------------- result rows
@@ -1459,7 +1561,21 @@ def _score_badge(c: Candidate) -> str:
     return f'<span class="nv-score">Match {_pct(rel)}</span>' if rel is not None else ""
 
 
-def _ref_item(n: int, c: Candidate) -> str:
+REFS_EMPTY = ('<p class="nv-side-empty">The papers and posts behind each answer appear here, numbered as in the text. '
+              'Click a number in an answer to find it here and on the map.</p>')
+
+
+def _ref_item(n: int, c: Candidate, compact: bool = False) -> str:
+    if compact:  # the summary waits behind a click; one open at a time
+        label, text = ("Summary", c["digest"]) if c.get("digest") else ("Abstract", c.get("summary", ""))
+        text = text[:600].rsplit(" ", 1)[0] + "…" if len(text) > 600 else text
+        tag = _topic_tag(c["url"])
+        body = (f'<details name="nv-ref"><summary>{label}</summary><p class="d">{html.escape(text)}</p>{tag}</details>'
+                if text else tag)
+        return (f'<li id="nv-ref-{n}"><span class="n">[{n}]</span><div><a class="t" href="{html.escape(c["url"])}" '
+                f'target="_blank" rel="noopener">{html.escape(c["title"])}</a>'
+                f'{_meta(c["source"], c.get("source_type", "paper"), c["published"], c.get("upvotes", 0))}'
+                f'{_score_badge(c)}{body}</div></li>')
     if c.get("digest"):
         body = f'<p class="d"><span class="lbl">Model summary</span>{html.escape(c["digest"])}</p>'
     else:
@@ -1474,7 +1590,7 @@ def _ref_item(n: int, c: Candidate) -> str:
 
 def references_html(refs: list[Candidate], sort: str = "relevance", source_type: str = "any",
                     window: str = "Any time", sources: list[str] | None = None, shown: int = REF_PAGE,
-                    summarized: int = 0) -> str:
+                    summarized: int = 0, compact: bool = False) -> str:
     if not refs:
         return ""
     view = view_refs(refs, sort, source_type, window, sources)
@@ -1488,12 +1604,12 @@ def references_html(refs: list[Candidate], sort: str = "relevance", source_type:
             head += f" ({hidden} cited in the summary {'is' if hidden == 1 else 'are'} hidden)"
     if len(view) > shown:
         head += f" · showing {shown:,}"
-    if any(c.get("relevance") is not None for c in refs):
+    if not compact and any(c.get("relevance") is not None for c in refs):
         head += " · match % is how relevant the reranker judges each one to your question"
-    items = "".join(_ref_item(n, c) for n, c in view[:shown])
+    items = "".join(_ref_item(n, c, compact) for n, c in view[:shown])
     body = f"<ol>{items}</ol>" if items else '<p class="empty">No reference matches these filters.</p>'
-    return (f'<section class="nv-refs"><h2>References</h2><p class="nv-count">{head}</p>{weak_warning(refs)}'
-            f'{body}</section>')
+    title = "" if compact else "<h2>References</h2>"  # the panel's tab already says it
+    return f'<section class="nv-refs">{title}<p class="nv-count">{head}</p>{weak_warning(refs)}{body}</section>'
 
 
 def weak_warning(refs: list[Candidate]) -> str:
@@ -1831,7 +1947,7 @@ def answer_md(question: str, body: str, note: str = "") -> str:
     return f"<div class='nv-prose'>\n\n### {html.escape(question)}\n\n{note}{body}\n\n</div>"
 
 
-N_SCREEN = 13  # how many outputs chat_screen fills
+N_SCREEN = 12  # how many outputs chat_screen fills
 
 
 def chat_screen(session: dict, limits: Limits, locate: Callable, pending: str | None = None, reply: str = "",
@@ -1842,7 +1958,6 @@ def chat_screen(session: dict, limits: Limits, locate: Callable, pending: str | 
     previous answer. `box` is the text to leave in the input: "" after an answer, the question after a failure."""
     running = pending is not None and box is None
     use = usage(session, limits)
-    started = bool(session["turns"]) or pending is not None
     turn = active or last_answered(session)
     return (messages(session, pending, reply),
             sieve if sieve is not None else gr.skip(),
@@ -1854,8 +1969,7 @@ def chat_screen(session: dict, limits: Limits, locate: Callable, pending: str | 
             gr.update(visible=use.level == "full"),
             full_html(can_continue(session)),
             gr.update(visible=can_continue(session)),
-            gr.update(visible=not started),
-            gr.update(visible=started),
+            gr.skip() if running else gr.update(selected="refs"),  # a new answer brings its references forward
             gr.skip() if running else focus_html(focus_payload(session, locate, active)))
 
 
@@ -1948,9 +2062,12 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
 
     def refine(results: dict, sort: str, source_type: str, window: str, sources: list[str], shown: int = REF_PAGE):
         refs = (results or {}).get("refs", [])
-        asked = f'<p class="nv-refs-for">For <q>{html.escape(results["q"])}</q></p>' if refs and results.get("q") else ""
-        return (asked + references_html(refs, sort, source_type, window, sources, shown, (results or {}).get("summarized", 0)),
-                shown, gr.update(visible=has_more(refs, shown, sort, source_type, window, sources)))
+        if not refs:
+            return REFS_EMPTY, shown, gr.update(visible=False), gr.update(visible=False)
+        asked = f'<p class="nv-refs-for">For <q>{html.escape(results["q"])}</q></p>' if results.get("q") else ""
+        listed = references_html(refs, sort, source_type, window, sources, shown, results.get("summarized", 0), compact=True)
+        return (f'<div class="nv-refs-list" data-nv-turn="{int(results.get("turn") or 0)}">{asked}{listed}</div>', shown,
+                gr.update(visible=has_more(refs, shown, sort, source_type, window, sources)), gr.update(visible=True))
 
     def render_history(hist: list, tz: int, active: str | None = None) -> str:
         return history_html(hist, tz_offset_min=int(tz or 0), active=active)
@@ -2056,10 +2173,9 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         """The research map (topics, papers, links); fetched by the map's own script, not part of the API."""
         return research_map(store, max_age_days=app_settings.map_refresh_days)
 
-    def landing() -> tuple[str, str, str, str]:
-        s = collection_stats(store)
-        m = research_map(store, max_age_days=app_settings.map_refresh_days)
-        return map_intro_html(m["topics"]), landing_html(s), trend_html(s), map_payload_html(m)
+    def landing() -> tuple[str, str]:
+        return (stats_html(collection_stats(store)),
+                map_payload_html(research_map(store, max_age_days=app_settings.map_refresh_days)))
 
     global _topic_lookup
     _topic_lookup = lambda url: topic_of(store).get(url)  # noqa: E731
@@ -2131,56 +2247,61 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
             gr.LoginButton("Sign in with Hugging Face", logout_value="Sign out ({})", size="sm", elem_classes="nv-login")
         with gr.Tabs():
             with gr.Tab("Ask"):
-                with gr.Row(elem_classes="nv-desk", equal_height=False):
-                    with gr.Column(scale=3, min_width=340, elem_classes="nv-chat"):
-                        with gr.Row(elem_classes="nv-chat-head"):
-                            meter = gr.HTML(meter_html(usage(new_session(), limits)), elem_classes="nv-flush")
-                            popup = gr.HTML(examples_html(), js_on_load=EXAMPLES_JS,
-                                            elem_classes=["nv-flush", "nv-ex-box"])
-                            new_chat = gr.Button("New chat", size="sm", variant="secondary")
-                        chat = gr.Chatbot(show_label=False, elem_classes="nv-log", placeholder=ASK_EMPTY,
-                                          examples=[],  # offer_example adds one; a default would change under the cursor
-                                          buttons=["copy"],
-                                          layout="bubble", group_consecutive_messages=False)
-                        gate = gr.HTML(elem_classes="nv-flush")
-                        # around everything chat_screen shows and hides, so a new or reopened chat can't bring the
-                        # input back; the block itself is enforced in chat_fn
-                        with gr.Column(elem_classes="nv-door", visible=not login) as door:
-                            with gr.Column(elem_classes="nv-composer") as composer:
-                                msg = gr.Textbox(placeholder=ASK_PLACEHOLDER, show_label=False, lines=1, max_lines=4,
-                                                 max_length=app_settings.guardrails_max_query_chars, submit_btn="Ask",
-                                                 elem_classes="nv-ask")
-                            with gr.Column(elem_classes="nv-full-box", visible=False) as full_box:
-                                full_note = gr.HTML(elem_classes="nv-flush")
-                                with gr.Row():
-                                    go_on = gr.Button("Continue in a new chat", variant="primary", size="md")
-                                    fresh = gr.Button("Start fresh", variant="secondary", size="md")
-                        with gr.Accordion("Past chats", open=False):
-                            hist_view = gr.HTML(history_html([]), js_on_load=HIST_JS, elem_classes="nv-flush")
-                            hist_clear = gr.Button("Clear all", size="sm", variant="secondary",
-                                                   elem_classes="nv-hist-clear")
-                    with gr.Column(scale=2, min_width=320, elem_classes="nv-right"):
-                        # the map stays mounted for the whole visit; the chat only changes what it lights
-                        gr.HTML(MAP_HTML, head=MAP_HEAD, js_on_load=MAP_JS, server_functions=[map_data],
-                                elem_classes="nv-flush")
-                        map_payload = gr.HTML("", elem_classes="nv-flush")  # populated privately by demo.load
-                        focus = gr.HTML("", elem_classes=["nv-flush", "nv-focus"])  # what the map lights
-                        with gr.Column(elem_classes="nv-land-side") as idle:
-                            stats = gr.HTML(elem_classes="nv-flush")  # only says something while empty
-                            trend = gr.HTML(elem_classes="nv-flush")  # papers-per-day strip: the map's legend
-                            map_intro = gr.HTML(elem_classes="nv-flush")
-                        with gr.Column(visible=False) as found:
-                            refs = gr.HTML(elem_classes="nv-flush")
-                            more = gr.Button("Show more references", size="sm", variant="secondary", visible=False,
-                                             elem_classes="nv-more")
-                            with gr.Accordion("Sort and filter the references", open=False):
-                                a_sort = gr.Dropdown(REF_SORTS, value="relevance", label="Sort by")
-                                a_type = gr.Radio(TYPE_CHOICES, value="any", label="Type")
-                                a_window = gr.Dropdown(list(DATE_WINDOWS), value="Any time", label="Published")
-                                a_sources = gr.Dropdown(source_names, multiselect=True, label="Sources",
-                                                        info="Empty means all")
-                            with gr.Accordion("How this answer was found", open=False):
-                                sieve = gr.HTML(STEPS_EMPTY, elem_classes="nv-flush")
+                # two rows on one 75/25 split: the map over the chat, the stats over the references. CSS (.nv-band,
+                # .nv-work) sets the heights, so nothing that loads or grows inside moves the page.
+                with gr.Column(elem_classes="nv-ask-page"):
+                    with gr.Row(elem_classes="nv-band"):
+                        with gr.Column(scale=3, min_width=0):
+                            # the map stays mounted for the whole visit; the chat only changes what it lights
+                            gr.HTML(MAP_HTML, head=MAP_HEAD, js_on_load=MAP_JS, server_functions=[map_data],
+                                    elem_classes="nv-flush")
+                            map_payload = gr.HTML("", elem_classes="nv-flush nv-data")  # filled privately by demo.load
+                            focus = gr.HTML("", elem_classes=["nv-flush", "nv-data", "nv-focus"])  # what the map lights
+                        with gr.Column(scale=1, min_width=0):
+                            stats = gr.HTML(elem_classes="nv-flush")
+                    with gr.Row(elem_classes="nv-work"):
+                        with gr.Column(scale=3, min_width=0, elem_classes="nv-chat"):
+                            with gr.Row(elem_classes="nv-chat-head"):
+                                meter = gr.HTML(meter_html(usage(new_session(), limits)), elem_classes="nv-flush")
+                                popup = gr.HTML(examples_html(), js_on_load=EXAMPLES_JS,
+                                                elem_classes=["nv-flush", "nv-ex-box"])
+                                new_chat = gr.Button("New chat", size="sm", variant="secondary")
+                            chat = gr.Chatbot(show_label=False, elem_classes="nv-log", placeholder=ASK_EMPTY,
+                                              examples=[],  # offer_example adds one; a default would change under the cursor
+                                              buttons=["copy"],
+                                              layout="bubble", group_consecutive_messages=False)
+                            gate = gr.HTML(elem_classes=["nv-flush", "nv-gate-box"])
+                            # around everything chat_screen shows and hides, so a new or reopened chat can't bring the
+                            # input back; the block itself is enforced in chat_fn
+                            with gr.Column(elem_classes="nv-door", visible=not login) as door:
+                                with gr.Column(elem_classes="nv-composer") as composer:
+                                    msg = gr.Textbox(placeholder=ASK_PLACEHOLDER, show_label=False, lines=1, max_lines=4,
+                                                     max_length=app_settings.guardrails_max_query_chars, submit_btn="Ask",
+                                                     elem_classes="nv-ask")
+                                with gr.Column(elem_classes="nv-full-box", visible=False) as full_box:
+                                    full_note = gr.HTML(elem_classes="nv-flush")
+                                    with gr.Row():
+                                        go_on = gr.Button("Continue in a new chat", variant="primary", size="md")
+                                        fresh = gr.Button("Start fresh", variant="secondary", size="md")
+                        with gr.Column(scale=1, min_width=0, elem_classes="nv-side"):
+                            with gr.Tabs(selected="refs") as side:
+                                with gr.Tab("References", id="refs"):
+                                    with gr.Accordion("Sort and filter", open=False, visible=False,
+                                                      elem_classes="nv-ref-tools") as tools:
+                                        a_sort = gr.Dropdown(REF_SORTS, value="relevance", label="Sort by")
+                                        a_type = gr.Radio(TYPE_CHOICES, value="any", label="Type")
+                                        a_window = gr.Dropdown(list(DATE_WINDOWS), value="Any time", label="Published")
+                                        a_sources = gr.Dropdown(source_names, multiselect=True, label="Sources",
+                                                                info="Empty means all")
+                                    refs = gr.HTML(REFS_EMPTY, elem_classes="nv-flush")
+                                    more = gr.Button("Show more", size="sm", variant="secondary", visible=False,
+                                                     elem_classes="nv-more")
+                                with gr.Tab("Steps", id="steps"):
+                                    sieve = gr.HTML(STEPS_EMPTY, elem_classes="nv-flush")
+                                with gr.Tab("History", id="history"):
+                                    hist_view = gr.HTML(history_html([]), js_on_load=HIST_JS, elem_classes="nv-flush")
+                                    hist_clear = gr.Button("Clear all", size="sm", variant="secondary",
+                                                           elem_classes="nv-hist-clear")
                 # gr.State is hidden from the API/MCP schema and stays on the server, so a visitor cannot send a
                 # session that skips the limit
                 session = gr.State(None)  # as_session starts one
@@ -2192,11 +2313,11 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 # which example the empty chat offered last, so the next page or chat offers another
                 offered = gr.BrowserState(None, storage_key="nv-example", secret=HISTORY_SECRET)
                 tz = gr.State(0)  # the browser's getTimezoneOffset(), to group by the visitor's own days
-                screen = [chat, sieve, msg, session, results, meter, composer, full_box, full_note, go_on, idle,
-                          found, focus]
+                screen = [chat, sieve, msg, session, results, meter, composer, full_box, full_note, go_on, side,
+                          focus]
                 assert len(screen) == N_SCREEN
                 view = [results, a_sort, a_type, a_window, a_sources]
-                list_out = [refs, shown, more]
+                list_out = [refs, shown, more, tools]
                 private = {"api_visibility": "private"}
 
                 def example_text(evt: gr.SelectData) -> str:
@@ -2350,7 +2471,7 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 btn.click(refresh_now, None, [out, stat, masthead]).then(
                     published_choices, None, b_published, api_visibility="private").then(
                     browse, b_inputs, b_out, api_visibility="private").then(
-                    landing, None, [map_intro, stats, trend, map_payload], api_visibility="private").then(
+                    landing, None, [stats, map_payload], api_visibility="private").then(
                     post_topic, topic_in, topic_out, api_visibility="private")
 
             with gr.Tab("About"):
@@ -2368,7 +2489,7 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         demo.load(show_account, None, account_out, api_visibility="private")
         demo.load(traces_view, t_in, t_out, api_visibility="private")
         demo.load(lambda: masthead_html(store), None, masthead, api_visibility="private")
-        demo.load(landing, None, [map_intro, stats, trend, map_payload], api_visibility="private")
+        demo.load(landing, None, [stats, map_payload], api_visibility="private")
         demo.load(post_topic, topic_in, topic_out, api_visibility="private")
         demo.load(None, None, tz, js="() => new Date().getTimezoneOffset()", api_visibility="private").then(
             offer_example, offered, [chat, offered], api_visibility="private").then(

@@ -36,7 +36,7 @@ from ai_news.rag.prompts import POLISH  # noqa: E402
 from ai_news.rag.nodes import to_candidate  # noqa: E402
 from ai_news.session import (Limits, as_session, build_memory, est_tokens, pinned_refs, questions,  # noqa: E402
                              usage)
-from ai_news.ui import (CITE_JS, CSS, FIT_JS, FONTS_HEAD, STEPS_EMPTY, THEME_JS, build_ui, chat_screen,  # noqa: E402
+from ai_news.ui import (CITE_JS, CSS, FIT_JS, FONTS_HEAD, POP_JS, STEPS_EMPTY, THEME_JS, build_ui, chat_screen,  # noqa: E402
                         theme)
 from ai_news.users import Accounts, HubFile, User, UserBook  # noqa: E402
 
@@ -360,6 +360,6 @@ log.info("refresh mode: %s, every %s h", settings.refresh_mode, settings.refresh
 if __name__ == "__main__":
     # THEME_JS first: applies the saved colour theme before the page paints. FIT_JS: lets the page scroll
     # inside the Spaces iframe.
-    head = f"<script>{THEME_JS}</script>{FONTS_HEAD}<script>{FIT_JS}</script><script>{CITE_JS}</script>"
+    head = f"<script>{THEME_JS}</script>{FONTS_HEAD}<script>{FIT_JS}</script><script>{CITE_JS}{POP_JS}</script>"
     demo.queue(default_concurrency_limit=2).launch(theme=theme(), css=CSS, head=head, mcp_server=True,
                                                    show_error=True)

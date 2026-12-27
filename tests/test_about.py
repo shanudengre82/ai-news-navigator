@@ -38,7 +38,8 @@ def test_about_tab_is_in_the_ui(tmp_path):
     from ai_news.ui import build_ui
     demo = build_ui(CorpusStore(tmp_path, DeterministicFakeEmbedding(size=8)), ["arXiv"],
                     lambda *a: None, lambda: "")
-    labels = [b.label for b in demo.blocks.values() if type(b).__name__ == "Tab"]
+    tabs = next(b for b in demo.blocks.values() if type(b).__name__ == "Tabs")  # the page's own; the Ask panel has its own
+    labels = [t.label for t in tabs.children]
     assert labels == ["Ask", "Browse", "Post", "Traces", "Sources", "About"]
 
 

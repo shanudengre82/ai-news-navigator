@@ -152,7 +152,7 @@ def load_app(items: list | None = None):
 if __name__ == "__main__":
     app, _ = load_app()
     head = (f"<script>{app.THEME_JS}</script>{app.FONTS_HEAD}<script>{app.FIT_JS}</script>"
-            f"<script>{app.CITE_JS}</script>")
+            f"<script>{app.CITE_JS}{app.POP_JS}</script>")
     app.demo.queue(default_concurrency_limit=2).launch(
         theme=app.theme(), css=app.CSS, head=head, mcp_server=True, show_error=True,
         server_name=os.getenv("HOST", "127.0.0.1"), server_port=int(os.getenv("PORT", "7860")))
