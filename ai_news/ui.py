@@ -957,7 +957,7 @@ CSS = """
 .nv-warn { margin:0 0 10px; padding:8px 12px; font-size:15px; line-height:1.5; color:var(--ink);
   border-left:3px solid var(--dropped); background:color-mix(in srgb, var(--dropped) 9%, transparent); }
 
-/* result rows (search, latest) */
+/* result rows (the Browse tab) */
 .nv-rows { max-width:860px; }
 .nv-rows .nv-count { font-size:15px; color:var(--graphite); margin:4px 0 8px; }
 .nv-item { padding:14px 0; border-top:1px solid var(--rule); }
@@ -967,7 +967,7 @@ CSS = """
   padding:0; border-radius:2px; }
 .nv-kind { display:inline-block; width:.9em; text-align:center; margin-right:4px; color:var(--graphite); }
 
-/* latest, by day */
+/* the last days, by day (Browse with an empty box) */
 .nv-day { margin-top:28px; }
 .nv-day:first-of-type { margin-top:8px; }
 .nv-day h2 { font-family:var(--serif); font-weight:500; font-size:21px; margin:0; padding-top:12px;
@@ -1347,10 +1347,19 @@ def rows(items: list[NewsItem], query: str = "", count_line: str = "") -> str:
     return f'<div class="nv-rows">{head}{"".join(row(it, query) for it in items)}</div>'
 
 
-# ---------------------------------------------------------------- latest, by day
+# ---------------------------------------------------------------- the last days, by day
 LATEST_DAYS = 10
+PER_DAY = 10  # items under each date while all days are shown
 DAY_PAGE = 50
 ALL_DAYS = "all"
+ANY_TIME = "Any time"
+
+
+def utc_day(it: NewsItem) -> date | None:
+    try:
+        return parse_iso(it.published).astimezone(timezone.utc).date()
+    except Exception:
+        return None
 
 
 def day_groups(items: list[NewsItem], today: date | None = None) -> list[tuple[date, list[NewsItem]]]:
@@ -1360,11 +1369,8 @@ def day_groups(items: list[NewsItem], today: date | None = None) -> list[tuple[d
     first = today - timedelta(days=LATEST_DAYS - 1)
     days: dict[date, list[NewsItem]] = {}
     for it in items:
-        try:
-            d = parse_iso(it.published).astimezone(timezone.utc).date()
-        except Exception:
-            continue
-        if first <= d <= today:
+        d = utc_day(it)
+        if d and first <= d <= today:
             days.setdefault(d, []).append(it)
     for day in days.values():
         day.sort(key=lambda it: (it.upvotes, it.published), reverse=True)
@@ -1390,14 +1396,14 @@ def latest_html(groups: list[tuple[date, list[NewsItem]]], per_day: int) -> str:
     out = [f'<p class="nv-count">{total:,} papers and posts from the last {LATEST_DAYS} days, grouped by the day '
            f'they were published. Most upvoted first.</p>']
     for d, items in groups:
-        more = (f'<p class="more">Showing the top {per_day} of {len(items):,}. Pick this day under Day to see '
+        more = (f'<p class="more">Showing the top {per_day} of {len(items):,}. Pick this day under Published to see '
                 f'them all.</p>' if len(items) > per_day else "")
         out.append(f'<section class="nv-day">{day_heading(d, items)}'
                    f'{"".join(row(it) for it in items[:per_day])}{more}</section>')
     return f'<div class="nv-rows">{"".join(out)}</div>'
 
 
-def latest_day_html(d: date, items: list[NewsItem], shown: int) -> str:
+def latest_day_html(d: date | None, items: list[NewsItem], shown: int) -> str:
     if not items:
         return '<div class="nv-rows"><p class="empty">Nothing from this day matches the filters.</p></div>'
     note = f'<p class="more">Showing {min(shown, len(items)):,} of {len(items):,}.</p>'
@@ -1863,7 +1869,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
     """`assistant_fn` answers one question for the API and MCP tool; `chat_fn(message, session)` runs the chat page
     and yields chat_screen(...) tuples; `locate` places references on the map."""
 
-    def search(query: str, sources: list[str], source_type: str, window: str, sort: str) -> str:
+    def search(query: str, sources: list[str] | None = None, source_type: str = "any", window: str = ANY_TIME,
+               sort: str = "relevance") -> str:
         """Keyword (BM25) search over collected AI papers and posts. Quote a phrase to require it verbatim.
 
         Args:
@@ -1873,23 +1880,38 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
             window: one of "Any time", "Last 24 hours", "Last 3 days", "Last week", "Last month", "Last 3 months"
             sort: "relevance", "date" or "upvotes"
         """
-        return search_page(query, sources, source_type, window, sort, SEARCH_PAGE)[0]
+        return search_page(query or "", sources, source_type, window, sort, SEARCH_PAGE)[0]
 
     def search_page(query: str, sources: list[str], source_type: str, window: str, sort: str,
-                    shown: int) -> tuple[str, int]:
-        hits = keyword_search(store, query, sources or None, source_type, DATE_WINDOWS.get(window), sort)
+                    shown: int, day: str | None = None) -> tuple[str, int]:
+        """The first `shown` matches as rows, and how many there are; `day` (YYYY-MM-DD) keeps one UTC day."""
+        hits = [it for it, _ in keyword_search(store, query, sources or None, source_type,
+                                               DATE_WINDOWS.get(window), sort)
+                if day is None or str(utc_day(it)) == day]
         n = len(hits)
         line = f"{n:,} result{'s' if n != 1 else ''}" + (f", showing the first {shown:,}" if n > shown else "")
-        return rows([h[0] for h in hits[:shown]], query, line), n
+        return rows(hits[:shown], query, line), n
 
-    def search_more(query, sources, source_type, window, sort, shown):
-        shown = int(shown or 0) + SEARCH_PAGE
-        out, n = search_page(query, sources, source_type, window, sort, shown)
+    def browse(query: str, sources: list[str], source_type: str, published: str, sort: str,
+               shown: int = SEARCH_PAGE):
+        """The Browse tab's one list: the last days by date until there are keywords, a date or a sort order.
+        `published` is a window from DATE_WINDOWS or one day as YYYY-MM-DD."""
+        query, published = (query or "").strip(), published or ANY_TIME
+        day = None if published in DATE_WINDOWS else published
+        if query or (day is None and (published != ANY_TIME or sort != "relevance")):
+            out, n = search_page(query, sources, source_type, published, sort, shown, day)
+        elif day is None:
+            out, n = latest_html(latest_groups(sources, source_type), PER_DAY), 0
+        else:
+            out, n = latest_page(sources, source_type, day, PER_DAY, shown, sort)
         return out, shown, gr.update(visible=n > shown)
 
-    def search_reset(query, sources, source_type, window, sort):
-        n = len(keyword_search(store, query, sources or None, source_type, DATE_WINDOWS.get(window), sort))
-        return SEARCH_PAGE, gr.update(visible=n > SEARCH_PAGE)
+    def browse_more(query, sources, source_type, published, sort, shown):
+        return browse(query, sources, source_type, published, sort, int(shown or 0) + SEARCH_PAGE)
+
+    def browse_cleared(query, sources, source_type, published, sort):
+        """Runs while typing, but only acts once the box is empty: the days come back without pressing Enter."""
+        return [gr.skip()] * 3 if (query or "").strip() else browse(query, sources, source_type, published, sort)
 
     def refine(results: dict, sort: str, source_type: str, window: str, sources: list[str], shown: int = REF_PAGE):
         refs = (results or {}).get("refs", [])
@@ -1947,35 +1969,31 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         hits = keyword_search(store, "", sources or None, source_type, LATEST_DAYS + 1, "date")
         return day_groups([h[0] for h in hits])
 
-    def latest(sources: list[str], source_type: str, day: str = ALL_DAYS, per_day: float = 10) -> str:
+    def latest(sources: list[str] | None = None, source_type: str = "any", day: str = ALL_DAYS,
+               per_day: float = PER_DAY) -> str:
         """Papers and posts from the last 10 days, grouped by publication date (UTC), most upvoted first.
 
         Args:
             sources: source names to keep; empty means all
             source_type: "any", "paper" or "blog"
             day: "all" for every day (top `per_day` each), or one date as YYYY-MM-DD for that whole day
-            per_day: how many items to show under each date when day is "all"
+            per_day: how many items to show under each date when day is "all" (5 to 50)
         """
         return latest_page(sources, source_type, day, per_day, DAY_PAGE)[0]
 
-    def latest_page(sources, source_type, day, per_day, shown) -> tuple[str, int]:
+    def latest_page(sources, source_type, day, per_day, shown, sort="relevance") -> tuple[str, int]:
         groups = latest_groups(sources, source_type)
         if not day or day == ALL_DAYS:
-            return latest_html(groups, int(per_day)), 0
-        items = next((g for d, g in groups if d.isoformat() == day), [])
-        return latest_day_html(date.fromisoformat(day), items, int(shown)), len(items)
+            return latest_html(groups, min(50, max(5, int(per_day)))), 0
+        d, items = next(((d, g) for d, g in groups if d.isoformat() == day), (None, []))
+        if sort == "date":  # otherwise as day_groups left them: most upvoted first
+            items = sorted(items, key=lambda it: it.published, reverse=True)
+        return latest_day_html(d, items, int(shown)), len(items)
 
-    def latest_more(sources, source_type, day, per_day, shown):
-        shown = int(shown or 0) + DAY_PAGE
-        out, n = latest_page(sources, source_type, day, per_day, shown)
-        return out, shown, gr.update(visible=n > shown)
-
-    def latest_reset(sources, source_type, day, per_day):
-        return DAY_PAGE, gr.update(visible=latest_page(sources, source_type, day, per_day, DAY_PAGE)[1] > DAY_PAGE)
-
-    def latest_days():
+    def published_choices():
+        """The date windows, then each of the last days that has items."""
         days = [(f'{d.strftime("%a %-d %b")} ({len(g):,})', d.isoformat()) for d, g in latest_groups(None, "any")]
-        return gr.update(choices=[(f"All {LATEST_DAYS} days", ALL_DAYS)] + days, value=ALL_DAYS)
+        return gr.update(choices=[(w, w) for w in DATE_WINDOWS] + days, value=ANY_TIME)
 
     def status() -> str:
         """Collection size, last update time and the health of each source."""
@@ -2159,45 +2177,30 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 more.click(refine_more, view + [shown], list_out, **private)
                 gr.api(assistant_fn, api_name="research_assistant")
 
-            with gr.Tab("Search"):
+            with gr.Tab("Browse"):
                 q = gr.Textbox(placeholder='Keywords, e.g. diffusion "video editing"', show_label=False,
                                submit_btn="Search", elem_classes="nv-ask")
                 with gr.Row(elem_classes="nv-filters"):
-                    s_sources = gr.Dropdown(source_names, multiselect=True, label="Sources", info="Empty means all")
-                    s_type = gr.Radio(TYPE_CHOICES, value="any", label="Type")
-                    s_window = gr.Dropdown(list(DATE_WINDOWS), value="Any time", label="Published")
-                    s_sort = gr.Radio([("Best match", "relevance"), ("Newest", "date"), ("Most upvoted", "upvotes")],
+                    b_sources = gr.Dropdown(source_names, multiselect=True, label="Sources", info="Empty means all")
+                    b_type = gr.Radio(TYPE_CHOICES, value="any", label="Type")
+                    b_published = gr.Dropdown(list(DATE_WINDOWS), value=ANY_TIME, label="Published",
+                                              info=f"A period, or one of the last {LATEST_DAYS} days")
+                    b_sort = gr.Radio([("Best match", "relevance"), ("Newest", "date"), ("Most upvoted", "upvotes")],
                                       value="relevance", label="Sort by")
-                s_results = gr.HTML('<p class="nv-hint">Type keywords and press Enter. Put a phrase in quotes '
-                                    'to match it exactly.</p>')
-                s_more = gr.Button("Show more results", size="sm", variant="secondary", visible=False,
-                                   elem_classes="nv-more")
-                s_shown = gr.State(SEARCH_PAGE)
-                inputs = [q, s_sources, s_type, s_window, s_sort]
-                q.submit(search, inputs, s_results).then(search_reset, inputs, [s_shown, s_more],
-                                                          api_visibility="private")
-                for comp in (s_sources, s_type, s_window, s_sort):
-                    comp.change(search, inputs, s_results, api_visibility="private").then(
-                        search_reset, inputs, [s_shown, s_more], api_visibility="private")
-                s_more.click(search_more, inputs + [s_shown], [s_results, s_shown, s_more],
-                             api_visibility="private")
-
-            with gr.Tab("Latest"):
-                with gr.Row(elem_classes="nv-filters"):
-                    l_sources = gr.Dropdown(source_names, multiselect=True, label="Sources", info="Empty means all")
-                    l_type = gr.Radio(TYPE_CHOICES, value="any", label="Type")
-                    l_day = gr.Dropdown([(f"All {LATEST_DAYS} days", ALL_DAYS)], value=ALL_DAYS, label="Day",
-                                        info="Pick a day to see all of it")
-                    l_per = gr.Slider(5, 50, value=10, step=5, label="Per day", info=f"With All {LATEST_DAYS} days")
-                feed = gr.HTML()
-                l_more = gr.Button("Show more from this day", size="sm", variant="secondary", visible=False,
-                                   elem_classes="nv-more")
-                l_shown = gr.State(DAY_PAGE)
-                l_inputs = [l_sources, l_type, l_day, l_per]
-                for comp in l_inputs:
-                    comp.change(latest, l_inputs, feed, api_visibility="private").then(
-                        latest_reset, l_inputs, [l_shown, l_more], api_visibility="private")
-                l_more.click(latest_more, l_inputs + [l_shown], [feed, l_shown, l_more], api_visibility="private")
+                b_list = gr.HTML()
+                b_more = gr.Button("Show more", size="sm", variant="secondary", visible=False, elem_classes="nv-more")
+                b_shown = gr.State(SEARCH_PAGE)
+                b_inputs = [q, b_sources, b_type, b_published, b_sort]
+                b_out = [b_list, b_shown, b_more]
+                q.submit(browse, b_inputs, b_out, api_visibility="private")
+                # change, not input: Gradio's textbox sends input on key presses only, so never for Backspace or Cut
+                q.change(browse_cleared, b_inputs, b_out, trigger_mode="always_last", show_progress="hidden",
+                         api_visibility="private")
+                for comp in (b_sources, b_type, b_published, b_sort):
+                    comp.change(browse, b_inputs, b_out, api_visibility="private")
+                b_more.click(browse_more, b_inputs + [b_shown], b_out, api_visibility="private")
+                gr.api(search, api_name="search")
+                gr.api(latest, api_name="latest_feed")
 
             with gr.Tab("Post"):
                 gr.HTML(f'<p class="nv-hint">{POST_INTRO}</p>', elem_classes="nv-flush")
@@ -2267,7 +2270,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                                 variant="secondary", size="sm")
                 out = gr.HTML()
                 btn.click(refresh_now, None, [out, stat, masthead]).then(
-                    latest_days, None, l_day, api_visibility="private").then(
+                    published_choices, None, b_published, api_visibility="private").then(
+                    browse, b_inputs, b_out, api_visibility="private").then(
                     landing, None, [map_intro, stats, trend, map_payload], api_visibility="private").then(
                     post_topic, topic_in, topic_out, api_visibility="private")
 
@@ -2280,8 +2284,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                         gr.Markdown(content, elem_classes="nv-about")
 
         demo.load(None, js=FOCUS_BOX_JS, api_visibility="private")
-        demo.load(latest_days, None, l_day, api_visibility="private")
-        demo.load(latest, l_inputs, feed, api_name="latest_feed")
+        demo.load(published_choices, None, b_published, api_visibility="private")
+        demo.load(browse, b_inputs, b_out, api_visibility="private")
         demo.load(status, None, stat, api_name="status")
         demo.load(traces_view, t_filter, t_view, api_visibility="private")
         demo.load(lambda: masthead_html(store), None, masthead, api_visibility="private")

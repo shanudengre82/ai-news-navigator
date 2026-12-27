@@ -23,10 +23,9 @@ tags:
 Keep up with AI research without paying for anything. The app collects new papers and posts from open sources, then lets you search them in two ways:
 
 - **Ask**: a chat over an agentic RAG pipeline in **LangGraph**, using **LangChain** components and an open LLM (Qwen2.5-7B-Instruct on ZeroGPU). You get an overall summary with citations, then every matching reference (not a fixed top-N), each with a short summary; sort and filter the list afterwards by relevance, date, upvotes, type or source. Ask follow-ups in the same chat, up to 12 questions; it warns you near the end, then offers a fresh chat or one that continues from your last question. The *sieve* under each answer shows how the collection was narrowed at each step: pulled, reranked, reviewed, listed. Past chats are grouped by day, week and month; click one to bring it back instantly and go on (saved in your own browser only, nothing on the server).
-- **Search**: BM25 keyword search over every match (50 at a time) with filters for source, type, date and sort order. Put a phrase in `"quotes"` to require it word for word.
-- **Research map**: beside the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper. Before you ask, a strip of new papers per day over the last two weeks doubles as the map's colour key (newer papers are a stronger teal); pick a day to light its papers on the map. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Search and Latest lists. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
+- **Browse**: the last 10 days of papers and posts, grouped by date with the most upvoted first; pick a day to see all of it. Type keywords and the same list becomes a BM25 search over the whole collection, with every match (50 at a time). Filter by source, type and date and choose the sort order in either case. Put a phrase in `"quotes"` to require it word for word.
+- **Research map**: beside the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper. Before you ask, a strip of new papers per day over the last two weeks doubles as the map's colour key (newer papers are a stronger teal); pick a day to light its papers on the map. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Browse list. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
 - **Themes**: pick Ink, Black and white, Sunset (yellow and orange) or Ocean from the menu at the top right; each has a light and a dark version, and your choice is remembered in your browser.
-- **Latest**: the last 10 days of papers and posts, grouped by date with the most upvoted first. Pick a day to see all of it.
 - **Post**: pick a topic (computer vision, time series forecasting, AI agents… or your own) and get a ready-to-post LinkedIn roundup of its papers and blog posts from the last 7 days. Tick or untick items, add more by keyword, edit the text and copy it; *Rewrite with AI* polishes the draft with the same open LLM. Also available as the `weekly_post` API/MCP tool.
 
 ## Sources (all free and open; edit `config/sources.yaml`)
@@ -61,12 +60,12 @@ flowchart TD
 
     subgraph Entry["2. User Interfaces & API"]
         UI_Ask["Ask Tab / MCP Tool"]
-        UI_Search["Search Tab (BM25) & Latest Tab"]
+        UI_Browse["Browse Tab (Last 10 Days & BM25 Search)"]
         UI_Map["3D Research Map (FAISS KMeans + PCA)"]
         UI_Post["Post Tab (Weekly LinkedIn Draft)"]
     end
 
-    Store --> UI_Search
+    Store --> UI_Browse
     Store --> UI_Map
     Store --> UI_Post
 
@@ -213,7 +212,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
 | **FAISS** (`faiss-cpu`) | Meta's library for fast similarity search over vectors | Stores one vector per item in an `IndexIDMap2(IndexFlatIP)`, which gives exact cosine similarity and lets items be added and removed by id. It finds the items closest in meaning to a query. The index is saved as `index.faiss` next to the data. | `ai_news/store.py` (`VectorIndex`) |
-| **`rank-bm25`** | An implementation of BM25, the classic keyword-ranking formula used by search engines | Powers the Search tab, and the keyword half of the assistant's search. It catches exact model names and acronyms that embeddings can blur. | `ai_news/store.py`, `ai_news/search.py`, `ai_news/text.py` |
+| **`rank-bm25`** | An implementation of BM25, the classic keyword-ranking formula used by search engines | Powers the search box on the Browse tab, and the keyword half of the assistant's search. It catches exact model names and acronyms that embeddings can blur. | `ai_news/store.py`, `ai_news/search.py`, `ai_news/text.py` |
 | **Reciprocal Rank Fusion** | A simple method for merging several rankings (score = sum of 1 / (60 + rank)) | Combines the BM25 and FAISS results into one candidate list without having to calibrate their very different scores. | `ai_news/rag/nodes.py` (`retrieve`) |
 | **Recency and popularity boost** | Our own scoring | After reranking, an item's relevance is scaled up a little for being recent (half-life of 30 days) and for Hugging Face upvotes, so among equally relevant items fresh and widely discussed work comes first. | `ai_news/rag/nodes.py` (`rerank`) |
 

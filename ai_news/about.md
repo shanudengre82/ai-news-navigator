@@ -23,12 +23,12 @@ flowchart TD
 
     subgraph Entry["2. User Interfaces & API"]
         UI_Ask["Ask Tab / MCP Tool"]
-        UI_Search["Search Tab (BM25) & Latest Tab"]
+        UI_Browse["Browse Tab (Last 10 Days & BM25 Search)"]
         UI_Map["3D Research Map (FAISS KMeans + PCA)"]
         UI_Post["Post Tab (Weekly LinkedIn Draft)"]
     end
 
-    Store --> UI_Search
+    Store --> UI_Browse
     Store --> UI_Map
     Store --> UI_Post
 
@@ -175,7 +175,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
 | **FAISS** (`faiss-cpu`) | Meta's library for fast similarity search over vectors | Stores one vector per item in an `IndexIDMap2(IndexFlatIP)`, which gives exact cosine similarity and lets items be added and removed by id. It finds the items closest in meaning to a query. The index is saved as `index.faiss` next to the data. | `ai_news/store.py` (`VectorIndex`) |
-| **`rank-bm25`** | An implementation of BM25, the classic keyword-ranking formula used by search engines | Powers the Search tab, and the keyword half of the assistant's search. It catches exact model names and acronyms that embeddings can blur. | `ai_news/store.py`, `ai_news/search.py`, `ai_news/text.py` |
+| **`rank-bm25`** | An implementation of BM25, the classic keyword-ranking formula used by search engines | Powers the search box on the Browse tab, and the keyword half of the assistant's search. It catches exact model names and acronyms that embeddings can blur. | `ai_news/store.py`, `ai_news/search.py`, `ai_news/text.py` |
 | **Reciprocal Rank Fusion** | A simple method for merging several rankings (score = sum of 1 / (60 + rank)) | Combines the BM25 and FAISS results into one candidate list without having to calibrate their very different scores. | `ai_news/rag/nodes.py` (`retrieve`) |
 | **Recency and popularity boost** | Our own scoring | After reranking, an item's relevance is scaled up a little for being recent (half-life of 30 days) and for Hugging Face upvotes, so among equally relevant items fresh and widely discussed work comes first. | `ai_news/rag/nodes.py` (`rerank`) |
 
