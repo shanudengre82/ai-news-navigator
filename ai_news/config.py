@@ -6,8 +6,6 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ai_news.auth import parse_admins
-
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -59,9 +57,6 @@ class Settings:
     refresh_hours: float = field(default_factory=lambda: float(os.getenv("REFRESH_HOURS", "168")))
     refresh_on_start: bool = field(default_factory=lambda: _bool("REFRESH_ON_START", False))
     push_to_hub: bool = field(default_factory=lambda: _bool("PUSH_TO_HUB", True))
-    # Who may collect new papers on demand: the Space's owner (Hugging Face sets SPACE_AUTHOR_NAME) and ADMIN_USERS.
-    admin_users: frozenset[str] = field(default_factory=lambda: parse_admins(
-        os.getenv("SPACE_AUTHOR_NAME"), os.getenv("ADMIN_USERS")))
 
     # Weekly 3D research map cache + inference token optimizations
     map_refresh_days: float = field(default_factory=lambda: float(os.getenv("MAP_REFRESH_DAYS", "7")))
@@ -81,6 +76,15 @@ class Settings:
     chat_max_tokens: int = field(default_factory=lambda: int(os.getenv("CHAT_MAX_TOKENS", "6000")))
     chat_warn_at: float = field(default_factory=lambda: float(os.getenv("CHAT_WARN_AT", "0.75")))
     chat_memory_tokens: int = field(default_factory=lambda: int(os.getenv("CHAT_MEMORY_TOKENS", "900")))
+
+    # Users: who must sign in, who sees the traces, and when repeated attacks lead to a block
+    on_space: bool = field(default_factory=lambda: bool(os.getenv("SPACE_ID")))
+    login_required: bool = field(default_factory=lambda: _bool("LOGIN_REQUIRED", bool(os.getenv("SPACE_ID"))))
+    admin_users: tuple[str, ...] = field(default_factory=lambda: tuple(
+        u.strip() for u in (os.getenv("ADMIN_USERS") or os.getenv("SPACE_AUTHOR_NAME") or "").split(",") if u.strip()))
+    max_warnings: int = field(default_factory=lambda: max(1, int(os.getenv("MAX_WARNINGS", "3"))))
+    # Private HF Dataset repo that keeps warnings and blocks across restarts, e.g. "user/ai-news-users".
+    users_repo: str | None = field(default_factory=lambda: os.getenv("USERS_REPO") or None)
 
     # Provider-agnostic observability ("auto", "local", "none", "langfuse", or a registered custom backend).
     # By default, per-prompt PII-redacted guardrail traces are recorded locally to JSONL and also sent to

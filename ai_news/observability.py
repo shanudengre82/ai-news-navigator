@@ -132,12 +132,16 @@ class LangfuseBackend:
                     tags: list[str] | None = None) -> TraceHandle | None:
         if not self._client:
             return None
+        user_id = ((metadata or {}).get("user") or {}).get("name")  # Langfuse groups its Users page by this
         try:
             if hasattr(self._client, "start_span"):
                 root = self._client.start_span(name=name, input=input, metadata=metadata)
+                if user_id and hasattr(root, "update_trace"):
+                    root.update_trace(user_id=user_id)
                 return _LangfuseTraceHandle(self._client, root, getattr(root, "trace_id", None))
             if hasattr(self._client, "trace"):
-                root = self._client.trace(name=name, input=input, metadata=metadata, tags=tags or [])
+                root = self._client.trace(name=name, input=input, metadata=metadata, tags=tags or [],
+                                          **({"user_id": user_id} if user_id else {}))
                 return _LangfuseTraceHandle(self._client, root, getattr(root, "id", None))
         except Exception as e:
             log.warning("Langfuse trace start failed: %s", e)
@@ -309,13 +313,20 @@ class CompositeBackend:
             b.flush()
 
 
+def trace_user(entry: dict) -> dict:
+    """Who a trace belongs to: {"id", "name", "kind", "warnings"}, or {} for traces from before users existed."""
+    user = (entry.get("metadata") or {}).get("user")
+    return user if isinstance(user, dict) else {}
+
+
 def read_recent_traces(
     path: Path | None = None,
     *,
     limit: int = 100,
     filter_mode: str = "all",
+    user_id: str | None = None,
 ) -> list[dict]:
-    """Read recent per-prompt traces from the local JSONL log, newest first."""
+    """Read recent per-prompt traces from the local JSONL log, newest first; `user_id` keeps one user's."""
     target = Path(path) if path is not None else default_settings.trace_log_path
     if not target.exists():
         return []
@@ -335,6 +346,8 @@ def read_recent_traces(
         return []
 
     entries.reverse()
+    if user_id:
+        entries = [e for e in entries if trace_user(e).get("id") == user_id]
     mode = (filter_mode or "all").strip().lower()
     if mode != "all":
         filtered: list[dict] = []
@@ -634,6 +647,7 @@ class RagTracer:
         filters: dict | None = None,
         history_len: int = 0,
         session_info: dict | None = None,
+        user: dict | None = None,
         cfg: Settings | None = None,
         backend: ObservabilityBackend | None = None,
         client: Any | None = None,
@@ -644,6 +658,7 @@ class RagTracer:
         self.filters = filters or {}
         self.history_len = history_len
         self.session_info = session_info or {}
+        self.user = user or {}
         if backend is not None:
             self._backend: ObservabilityBackend | None = backend
         elif client is not None:
@@ -664,6 +679,7 @@ class RagTracer:
             "corpus_size": self.corpus_size,
             "history_turns": self.history_len,
             "session": self.session_info,
+            "user": self.user,
             "filters": self.filters,
             "llm_model_id": self.cfg.llm_model_id,
             "embed_model_id": self.cfg.embed_model_id,
@@ -718,6 +734,7 @@ def trace_cached_ask(
     cached_event: dict,
     *,
     filters: dict | None = None,
+    user: dict | None = None,
     cfg: Settings | None = None,
     backend: ObservabilityBackend | None = None,
 ) -> None:
@@ -746,7 +763,7 @@ def trace_cached_ask(
     handle = backend.start_trace(
         "rag_assistant_cached",
         input={"question": redacted_q.text, "filters": filters or {}},
-        metadata={"cache_hit": True},
+        metadata={"cache_hit": True, "user": user or {}},
         tags=["rag", "cache_hit"],
     )
     if handle is None:
@@ -764,18 +781,22 @@ def trace_cached_ask(
     backend.flush()
 
 
-def trace_session_full(question: str, report: dict, session_info: dict, *,
-                       cfg: Settings | None = None, backend: ObservabilityBackend | None = None) -> None:
-    """Record a question refused because its chat session is full (no search or model ran)."""
+def trace_refusal(question: str, report: dict, tag: str, *, session_info: dict | None = None,
+                  user: dict | None = None, cfg: Settings | None = None,
+                  backend: ObservabilityBackend | None = None) -> None:
+    """Record a question refused before any search or model ran. `tag` says why: "session_full", "user_blocked" or
+    "guardrail"."""
     backend = backend or get_backend(cfg)
     if backend is None:
         return
     handle = backend.start_trace("rag_assistant", input={"question": redact_pii(question).text},
-                                 metadata={"session": session_info}, tags=["rag", "session_full"])
+                                 metadata={"session": session_info or {}, "user": user or {}}, tags=["rag", tag])
     if handle is None:
         return
     handle.finish({"answer": "", "references_count": 0, "guardrail_blocked": True, "guardrail_report": report})
-    handle.record_score("guardrail_passed", 0.0, "session full")
+    handle.record_score("guardrail_passed", 0.0, report.get("blocked_reason") or tag)
+    pii = report.get("input_pii") or []
+    handle.record_score("pii_detected", 1.0 if pii else 0.0, "redacted" if pii else "none")
     backend.flush()
 
 
@@ -791,6 +812,7 @@ def trace_polish_run(
     output_flags: list[str] | None = None,
     output_pii_findings: list[dict] | None = None,
     checks: list[dict] | None = None,
+    user: dict | None = None,
     cfg: Settings | None = None,
     backend: ObservabilityBackend | None = None,
     client: Any | None = None,
@@ -816,7 +838,7 @@ def trace_polish_run(
     }
     inp = {"draft_chars": len(draft), "draft_preview": redact_pii(draft[:400]).text}
     out = {"result_chars": len(result_text), "note": note, "blocked": blocked, "guardrail_report": report}
-    handle = backend.start_trace("polish_post", input=inp, tags=["post"])
+    handle = backend.start_trace("polish_post", input=inp, metadata={"user": user or {}}, tags=["post"])
     if handle is None:
         return
     handle.record_span("node:input_guardrail", {

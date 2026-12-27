@@ -23,9 +23,9 @@ tags:
 
 Keep up with AI research without paying for anything. The app collects new papers and posts from open sources, then lets you search them in two ways:
 
-- **Ask**: a chat over an agentic RAG pipeline in **LangGraph**, using **LangChain** components and an open LLM (Qwen2.5-7B-Instruct on ZeroGPU). You get an overall summary with citations, then every matching reference (not a fixed top-N), each with a short summary; sort and filter the list afterwards by relevance, date, upvotes, type or source. Ask follow-ups in the same chat, up to 12 questions; it warns you near the end, then offers a fresh chat or one that continues from your last question. The *sieve* under each answer shows how the collection was narrowed at each step: pulled, reranked, reviewed, listed. Past chats are grouped by day, week and month; click one to bring it back instantly and go on (saved in your own browser only, nothing on the server).
+- **Ask**: a chat over an agentic RAG pipeline in **LangGraph**, using **LangChain** components and an open LLM (Qwen2.5-7B-Instruct on ZeroGPU). You get an overall summary with citations, then every matching reference (not a fixed top-N), each with a short summary; sort and filter the list afterwards by relevance, date, upvotes, type or source. Ask follow-ups in the same chat, up to 12 questions; it warns you near the end, then offers a fresh chat or one that continues from your last question. The panel beside the chat holds the references, the *sieve* (how the collection was narrowed at each step: pulled, reranked, reviewed, listed) and your past chats, grouped by day, week and month; click one to bring it back instantly and go on (saved in your own browser only). Asking needs a Hugging Face sign-in; the owner can see who asked what, with personal data masked, and three attempts to break the assistant block an account.
 - **Browse**: the last 10 days of papers and posts, grouped by date with the most upvoted first; pick a day to see all of it. Type keywords and the same list becomes a BM25 search over the whole collection, with every match (50 at a time). Filter by source, type and date and choose the sort order in either case. Put a phrase in `"quotes"` to require it word for word.
-- **Research map**: beside the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper. Before you ask, a strip of new papers per day over the last two weeks doubles as the map's colour key (newer papers are a stronger teal); pick a day to light its papers on the map. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Browse list. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
+- **Research map**: above the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper, or expand the map to explore it. Beside it, a chart of new papers per day over the last two weeks doubles as the map's colour key (newer papers are a stronger teal); pick a day to light its papers on the map. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Browse list. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
 - **Themes**: pick Ink, Black and white, Sunset (yellow and orange) or Ocean from the menu at the top right; each has a light and a dark version, and your choice is remembered in your browser.
 - **Post**: pick a topic (computer vision, time series forecasting, AI agents… or your own) and get a ready-to-post LinkedIn roundup of its papers and blog posts from the last 7 days. Tick or untick items, add more by keyword, edit the text and copy it; *Rewrite with AI* polishes the draft with the same open LLM. Also available as the `weekly_post` API/MCP tool.
 
@@ -127,11 +127,13 @@ flowchart TD
    marked "Low match" under a warning, so a weak result is never presented as a strong one.
    The list is built straight from the collection, so its titles and links can't be made up.
 
-The Ask tab is a chat, with the map of the papers beside it (under it on a phone). An empty chat offers one example
-question, a different one each time; the "Examples" button next to "New chat" opens them all. The list under the map belongs to the latest answer, or
-to any earlier answer you click. "How this answer was found" opens the "sieve", with the real count at each step. Sort and
-filter the references afterwards (relevance, newest, oldest, most upvoted; type, date, source) without
-asking again; the [n] numbers stay attached to their items.
+The Ask tab is a chat. Above it is the map of the papers, and beside the map how many there are and how many are new. An
+empty chat offers one example question, a different one each time; the "Examples" button next to "New chat" opens them
+all. The panel beside the chat has three tabs. "References" lists the papers behind the latest answer, or behind any
+earlier answer you click; open one to read its summary. "Steps" is the "sieve", with the real count at each step.
+"History" holds your past chats. Sort and filter the references afterwards (relevance, newest, oldest, most upvoted;
+type, date, source) without asking again; the [n] numbers stay attached to their items. On a phone the chat comes first,
+then the panel, then the map.
 
 ### Chats, and why they end
 
@@ -143,7 +145,7 @@ brings along only your last question and its three main papers. Three separate l
   two turns in short form and one line for each older one. The code builds it without an LLM, so it costs no GPU time
   and cannot make anything up.
 - **The chat.** The limit is checked on the server before any search or model runs, so a full chat costs nothing.
-- **Your browser.** Past chats are saved only there: up to 40 of them or 2.5 MB, oldest dropped first.
+- **Your browser.** Past chats can be reopened only there: up to 40 of them or 2.5 MB, oldest dropped first.
 
 Every follow-up goes through the whole pipeline and all its checks again. The LLM first rewrites it to stand on its
 own ("how does the second one compare?" names the paper), and every later step works on that. The previous answer's
@@ -151,13 +153,26 @@ main papers get a place among the 10 candidates and are reranked and judged like
 never a source: an answer can cite only what this question found. Blocked prompts are never remembered, and a saved
 chat is screened again when you reopen it, because it comes from your browser.
 
+### Signing in, warnings and blocks
+
+Asking a question and rewriting a post with AI need a Hugging Face account; browsing, the map and post drafts do not. The
+app records who asked what (personal data in the text is masked first), and only its owner can see those records.
+
+A question that tries to break the system earns a warning: overriding the assistant's instructions, asking for passwords,
+keys or personal data, asking for malware or similar harm, or abuse. The third warning blocks the account until the owner
+clears it. Honest mistakes never count: an off-topic, overlong or medical, legal or financial question is only declined.
+Neither does a question about self-harm, which gets a pointer to help instead. All of this is checked before the question
+can reach the cache or a GPU. Programs that use the API or MCP server have no sign-in, so they are told apart by a keyed
+hash of their network address, never the address itself.
+
 ### The landing page and the research map
 
-The Ask tab opens on the chat and a 3D map of the papers. Until your first question, a chart under the map shows the
-new papers per day over the last 14 days, with this week's count compared with the week before.
+The Ask tab opens on a slim 3D map of the papers with the chat under it; "Expand" gives the map most of the window. Beside
+it are the size of the collection, this week's new papers compared with last week's, and a chart of new papers per day
+over the last 14 days. Pick a day to light its papers on the map.
 
 The map follows the chat. Each answer lights up and numbers its references and moves the view to them; papers from
-earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map. A
+earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map and find it in the references. A
 reference the map does not hold, such as a blog post or a live arXiv find, gets a temporary point with a dashed
 number beside the papers closest to it in meaning.
 
@@ -248,13 +263,14 @@ first, then the newest). It is rebuilt only when the collection changes and take
 |---|---|---|---|
 | **Guardrails & PII checker** | Our own deterministic, dependency-free safety layer | Runs on every Ask and Post-rewrite boundary. Detects and redacts PII/secrets (emails, phone numbers, SSNs, Luhn-validated credit cards, IPv4s, API keys/JWTs) before text reaches the LLM or traces; blocks prompt-injection overrides and unsafe requests while allowing AI-safety research queries; sanitizes scraped abstracts against indirect prompt injection; and validates inline `[n]` citations and URLs on output. | `ai_news/guardrails.py`, `ai_news/rag/nodes.py`, `app.py` |
 | **Chat sessions** | Our own code, no dependencies | Counts questions and estimated tokens, decides when to warn and when to stop, builds the fixed-size memory for the model, and picks what a new chat may carry over. | `ai_news/session.py`, `ai_news/chat_view.py`, `ai_news/history.py` |
+| **Users, warnings and blocks** | Our own code, with Gradio's Hugging Face sign-in | Identifies who asks, counts warnings, blocks after the last one, and keeps the list in a private Hugging Face dataset so a restart does not clear it. Every trace carries its user; the Traces tab and the unblock button work only for the owner. | `ai_news/users.py`, `app.py` |
 | **Provider-agnostic observability** (optional **Langfuse**) | Pluggable tracing and RAG evaluation interface (`ObservabilityBackend`) | Completely skipped with zero overhead or imports when unconfigured (e.g. when `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` are missing or `OBSERVABILITY_BACKEND=none`). When enabled (optional `pip install "langfuse>=3.0"` or a custom registered backend), captures PII-redacted node snapshots, LangChain generations, and automated retrieval/answer quality scores (`retrieval_*`, `answer_*`, `guardrail_*`). | `ai_news/observability.py`, `ai_news/assistant.py`, `app.py` |
 
 ### Quality checks
 
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
-| **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
+| **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the warnings and blocks, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
 | **Scripted dev app** | The real app with a made-up corpus and canned model replies | `scripts/dev_app.py` runs the whole interface with no downloads or GPU. The chat tests use it to check the limits, the follow-ups and the map's focus end to end. | `scripts/dev_app.py`, `tests/test_chat.py` |
 | **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: status, search and a full assistant answer. | `scripts/smoke_test.py` |
 | **Playwright** | Browser automation (development only, not deployed) | Took screenshots at desktop and phone sizes in light and dark mode while the interface was being designed. | (local tooling) |
@@ -277,13 +293,12 @@ first, then the newest). It is rebuilt only when the collection changes and take
 The corpus (`items.parquet`, `index.faiss`, `meta.json`) lives in a **Hugging Face Dataset repo**:
 1. On startup the Space downloads it.
 2. While the Space is awake, it refreshes every `REFRESH_HOURS` (168, a week, by default). In `fetch` mode it collects new items and pushes the result back; in `pull` mode it downloads the latest snapshot.
-3. The **Sources** tab shows the health of each source. An admin can sign in there with Hugging Face and press **Collect new papers now** to fetch every source right away, in either mode, and save the result to the dataset. Admins are the Space's owner and anyone in `ADMIN_USERS`; other visitors do not see the button. When you run the app on your own machine there is no sign-in and the button is always there.
+3. The **Sources** tab shows the health of each source. An admin who has signed in, with the button at the top of the page, can press **Collect new papers now** there to fetch every source right away, in either mode, and save the result to the dataset. Other visitors do not see the button (`ADMIN_USERS` below says who is an admin). On your own machine it is always there.
 
 ## Configuration (Space secrets / variables)
 | Name | Default | Purpose |
 |---|---|---|
-| `HF_TOKEN` (secret) | – | Write token, used to push corpus refreshes to the dataset repo. In `pull` mode, needed only to collect papers on demand |
-| `ADMIN_USERS` | – | Comma-separated Hugging Face usernames that may collect papers on demand, besides the Space's owner. Needed if an organization owns the Space |
+| `HF_TOKEN` (secret) | – | Write token, used to push corpus refreshes to the dataset repo. In `pull` mode too, to save papers collected on demand |
 | `DATASET_REPO` | – | e.g. `your-name/ai-news-corpus` |
 | `LLM_BACKEND` | `local` | `local` runs a transformers model in-process; `api` uses the HF Inference API (free credits) |
 | `LLM_MODEL_ID` | `Qwen/Qwen2.5-7B-Instruct` | Any open chat model |
@@ -297,6 +312,10 @@ The corpus (`items.parquet`, `index.faiss`, `meta.json`) lives in a **Hugging Fa
 | `QUERY_CACHE_SIZE` | `64` | In-memory PII-safe LRU cache entries for repeat/example queries (`0` disables) |
 | `GUARDRAILS_ENABLED` | `true` | Enable input/output guardrails, indirect prompt-injection sanitization and PII checks |
 | `GUARDRAILS_PII_MODE` | `redact` | `redact`: mask detected PII and continue; `block`: refuse requests containing PII |
+| `LOGIN_REQUIRED` | on in a Space, else off | Asking and AI rewrites need a Hugging Face sign-in (`hf_oauth: true` in this file's header). Off locally: you are `local`, with owner rights |
+| `ADMIN_USERS` | the Space's owner | Comma-separated Hugging Face usernames that can see the traces, unblock users and collect papers on demand. Set it if an organization owns the Space |
+| `MAX_WARNINGS` | `3` | Attempts to break the system before a user is blocked |
+| `USERS_REPO` | – | **Private** dataset that keeps warnings and blocks, e.g. `your-name/ai-news-users`; created on first use, needs `HF_TOKEN` with write access. Without it a restart clears them |
 | `CHAT_MAX_TURNS` | `12` | Questions per chat before a new one is needed |
 | `CHAT_MAX_TOKENS` | `6000` | Estimated tokens per chat (characters / 4); whichever limit comes first ends it |
 | `CHAT_WARN_AT` | `0.75` | Share of the questions after which the chat warns that it is getting long |
@@ -320,6 +339,8 @@ python scripts/build_corpus.py --days 14 --no-push      # build the local corpus
 LLM_MODEL_ID=Qwen/Qwen2.5-3B-Instruct REFRESH_HOURS=0 python app.py
 # Or work on the interface with a sample corpus and scripted answers: no models, corpus or token needed.
 python scripts/dev_app.py
+# The same with a made-up signed-in user who is also the owner, to try warnings, blocks and the Traces tab:
+DEV_USER=ana ADMIN_USERS=ana python scripts/dev_app.py
 ```
 
 ## Deploy with GitHub Actions (free)
@@ -338,7 +359,9 @@ A free account can host Gradio Spaces only on **ZeroGPU**: up to 2 Spaces, and t
    - `REFRESH_MODE=pull`
    - `REFRESH_HOURS=1`
 
-   To collect papers on demand from the **Sources** tab, also add the secret `HF_TOKEN`: a Hugging Face token with write access to the dataset (a fine-grained token for that one dataset is enough). A private dataset needs it too. Under **Settings → Hardware**, check that the hardware is **ZeroGPU**.
+   - `USERS_REPO=shanudengre82/ai-news-users` (warnings and blocks; the app creates it as a private dataset)
+
+   Add the secret `HF_TOKEN`, a token with write access to both datasets: `USERS_REPO` needs it, and so do collecting papers on demand and a private corpus dataset. Under **Settings → Hardware**, check that the hardware is **ZeroGPU**.
 3. Seed the data: on GitHub, open **Actions → Refresh corpus → Run workflow** (about 15–20 minutes).
 4. Push to `main`, or run **Actions → Sync to Hugging Face Space** by hand. The Space rebuilds with the new code.
 

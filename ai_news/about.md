@@ -89,11 +89,13 @@ flowchart TD
    marked "Low match" under a warning, so a weak result is never presented as a strong one.
    The list is built straight from the collection, so its titles and links can't be made up.
 
-The Ask tab is a chat, with the map of the papers beside it (under it on a phone). An empty chat offers one example
-question, a different one each time; the "Examples" button next to "New chat" opens them all. The list under the map belongs to the latest answer, or
-to any earlier answer you click. "How this answer was found" opens the "sieve", with the real count at each step. Sort and
-filter the references afterwards (relevance, newest, oldest, most upvoted; type, date, source) without
-asking again; the [n] numbers stay attached to their items.
+The Ask tab is a chat. Above it is the map of the papers, and beside the map how many there are and how many are new. An
+empty chat offers one example question, a different one each time; the "Examples" button next to "New chat" opens them
+all. The panel beside the chat has three tabs. "References" lists the papers behind the latest answer, or behind any
+earlier answer you click; open one to read its summary. "Steps" is the "sieve", with the real count at each step.
+"History" holds your past chats. Sort and filter the references afterwards (relevance, newest, oldest, most upvoted;
+type, date, source) without asking again; the [n] numbers stay attached to their items. On a phone the chat comes first,
+then the panel, then the map.
 
 ### Chats, and why they end
 
@@ -105,7 +107,7 @@ brings along only your last question and its three main papers. Three separate l
   two turns in short form and one line for each older one. The code builds it without an LLM, so it costs no GPU time
   and cannot make anything up.
 - **The chat.** The limit is checked on the server before any search or model runs, so a full chat costs nothing.
-- **Your browser.** Past chats are saved only there: up to 40 of them or 2.5 MB, oldest dropped first.
+- **Your browser.** Past chats can be reopened only there: up to 40 of them or 2.5 MB, oldest dropped first.
 
 Every follow-up goes through the whole pipeline and all its checks again. The LLM first rewrites it to stand on its
 own ("how does the second one compare?" names the paper), and every later step works on that. The previous answer's
@@ -113,13 +115,26 @@ main papers get a place among the 10 candidates and are reranked and judged like
 never a source: an answer can cite only what this question found. Blocked prompts are never remembered, and a saved
 chat is screened again when you reopen it, because it comes from your browser.
 
+### Signing in, warnings and blocks
+
+Asking a question and rewriting a post with AI need a Hugging Face account; browsing, the map and post drafts do not. The
+app records who asked what (personal data in the text is masked first), and only its owner can see those records.
+
+A question that tries to break the system earns a warning: overriding the assistant's instructions, asking for passwords,
+keys or personal data, asking for malware or similar harm, or abuse. The third warning blocks the account until the owner
+clears it. Honest mistakes never count: an off-topic, overlong or medical, legal or financial question is only declined.
+Neither does a question about self-harm, which gets a pointer to help instead. All of this is checked before the question
+can reach the cache or a GPU. Programs that use the API or MCP server have no sign-in, so they are told apart by a keyed
+hash of their network address, never the address itself.
+
 ### The landing page and the research map
 
-The Ask tab opens on the chat and a 3D map of the papers. Until your first question, a chart under the map shows the
-new papers per day over the last 14 days, with this week's count compared with the week before.
+The Ask tab opens on a slim 3D map of the papers with the chat under it; "Expand" gives the map most of the window. Beside
+it are the size of the collection, this week's new papers compared with last week's, and a chart of new papers per day
+over the last 14 days. Pick a day to light its papers on the map.
 
 The map follows the chat. Each answer lights up and numbers its references and moves the view to them; papers from
-earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map. A
+earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map and find it in the references. A
 reference the map does not hold, such as a blog post or a live arXiv find, gets a temporary point with a dashed
 number beside the papers closest to it in meaning.
 
@@ -210,13 +225,14 @@ first, then the newest). It is rebuilt only when the collection changes and take
 |---|---|---|---|
 | **Guardrails & PII checker** | Our own deterministic, dependency-free safety layer | Runs on every Ask and Post-rewrite boundary. Detects and redacts PII/secrets (emails, phone numbers, SSNs, Luhn-validated credit cards, IPv4s, API keys/JWTs) before text reaches the LLM or traces; blocks prompt-injection overrides and unsafe requests while allowing AI-safety research queries; sanitizes scraped abstracts against indirect prompt injection; and validates inline `[n]` citations and URLs on output. | `ai_news/guardrails.py`, `ai_news/rag/nodes.py`, `app.py` |
 | **Chat sessions** | Our own code, no dependencies | Counts questions and estimated tokens, decides when to warn and when to stop, builds the fixed-size memory for the model, and picks what a new chat may carry over. | `ai_news/session.py`, `ai_news/chat_view.py`, `ai_news/history.py` |
+| **Users, warnings and blocks** | Our own code, with Gradio's Hugging Face sign-in | Identifies who asks, counts warnings, blocks after the last one, and keeps the list in a private Hugging Face dataset so a restart does not clear it. Every trace carries its user; the Traces tab and the unblock button work only for the owner. | `ai_news/users.py`, `app.py` |
 | **Provider-agnostic observability** (optional **Langfuse**) | Pluggable tracing and RAG evaluation interface (`ObservabilityBackend`) | Completely skipped with zero overhead or imports when unconfigured (e.g. when `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` are missing or `OBSERVABILITY_BACKEND=none`). When enabled (optional `pip install "langfuse>=3.0"` or a custom registered backend), captures PII-redacted node snapshots, LangChain generations, and automated retrieval/answer quality scores (`retrieval_*`, `answer_*`, `guardrail_*`). | `ai_news/observability.py`, `ai_news/assistant.py`, `app.py` |
 
 ### Quality checks
 
 | Component | What it is | What it does in this project | Where |
 |---|---|---|---|
-| **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
+| **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the warnings and blocks, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
 | **Scripted dev app** | The real app with a made-up corpus and canned model replies | `scripts/dev_app.py` runs the whole interface with no downloads or GPU. The chat tests use it to check the limits, the follow-ups and the map's focus end to end. | `scripts/dev_app.py`, `tests/test_chat.py` |
 | **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: status, search and a full assistant answer. | `scripts/smoke_test.py` |
 | **Playwright** | Browser automation (development only, not deployed) | Took screenshots at desktop and phone sizes in light and dark mode while the interface was being designed. | (local tooling) |

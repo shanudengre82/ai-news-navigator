@@ -5,6 +5,8 @@
 For working on the interface and for checking the chat end to end. The answers are canned; everything around them
 (guardrails, retrieval, session limits, the map) is the real code. Set DEV_LATENCY (seconds per model call) to see
 the working states, and CHAT_MAX_TURNS to reach the limit sooner. Ask something containing "fail" to see an error.
+Set DEV_USER to a made-up username to work on signing in, warnings and blocks as on a Space, and ADMIN_USERS to the same
+name to see the Traces tab too. Without it there is no sign-in and you are "local".
 """
 
 from __future__ import annotations
@@ -116,10 +118,22 @@ def sample_items(per_topic: int = 45) -> list:
     return out
 
 
+def fake_sign_in(name: str) -> None:
+    """Let the sign-in button sign in `name`. Gradio's own local version needs a real Hugging Face token."""
+    import gradio.oauth
+    info = {"access_token": "fake", "token_type": "bearer", "expires_in": 28800, "id_token": "fake", "scope": "openid profile",
+            "expires_at": int(time.time()) + 28800,
+            "userinfo": {"sub": f"dev-{name}", "name": name, "preferred_username": name, "profile": "", "picture": ""}}
+    gradio.oauth._get_mocked_oauth_info = lambda: info
+
+
 def load_app(items: list | None = None):
     """Import app.py with the models replaced; returns (module, scripted LLM)."""
     os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="ainews-dev-"))
     os.environ.update(REFRESH_HOURS="1000000", DATASET_REPO="", LLM_BACKEND="local")
+    if os.getenv("DEV_USER"):
+        os.environ.setdefault("LOGIN_REQUIRED", "true")
+        fake_sign_in(os.environ["DEV_USER"])
     import ai_news.llm as models
     from ai_news.fetchers import arxiv
     llm = ScriptedLLM()
@@ -138,7 +152,7 @@ def load_app(items: list | None = None):
 if __name__ == "__main__":
     app, _ = load_app()
     head = (f"<script>{app.THEME_JS}</script>{app.FONTS_HEAD}<script>{app.FIT_JS}</script>"
-            f"<script>{app.CITE_JS}</script>")
+            f"<script>{app.CITE_JS}{app.POP_JS}</script>")
     app.demo.queue(default_concurrency_limit=2).launch(
         theme=app.theme(), css=app.CSS, head=head, mcp_server=True, show_error=True,
         server_name=os.getenv("HOST", "127.0.0.1"), server_port=int(os.getenv("PORT", "7860")))
