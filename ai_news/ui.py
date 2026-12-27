@@ -940,10 +940,11 @@ CSS = """
 .nv-refs li .n { font-family:var(--serif); font-size:17px; color:var(--kept); line-height:1.35;
   font-variant-numeric:tabular-nums; }
 .nv-refs .t { font-family:var(--serif); font-size:19px; line-height:1.35; font-weight:500; }
-.nv-item a.t, .nv-refs a.t { display:block; padding:0 !important; text-decoration:none; color:var(--ink);
+/* .gradio-container first: on Spaces (server-side rendering) Gradio's own link styles load later and win a tie */
+.gradio-container .nv-item a.t, .gradio-container .nv-refs a.t { display:block; padding:0 !important; text-decoration:none; color:var(--ink);
   text-align:left; }
 .nv-item, .nv-refs li, .nv-step { text-align:left; }
-.nv-item a.t:hover, .nv-refs a.t:hover { text-decoration:underline; text-decoration-color:var(--kept); }
+.gradio-container .nv-item a.t:hover, .gradio-container .nv-refs a.t:hover { text-decoration:underline; text-decoration-color:var(--kept); }
 .nv-item .m a.pdf { margin-left:12px; padding:0 !important; }
 .nv-refs .m, .nv-item .m { font-size:13px; color:var(--graphite); margin:4px 0 0; }
 .nv-refs .d { font-size:15px; line-height:1.55; margin:6px 0 0; color:var(--ink); max-width:75ch; }
