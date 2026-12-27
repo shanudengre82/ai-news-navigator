@@ -101,7 +101,7 @@ def _length(e: dict) -> str:
     return f"{n} questions, " if n > 1 else ""
 
 
-HISTORY_EMPTY = '<p class="nv-hist-empty">Your chats appear here, saved in this browser only.</p>'
+HISTORY_EMPTY = '<p class="nv-hist-empty">Your chats appear here. You can reopen them in this browser only.</p>'
 
 
 def history_html(history: list | None, now: float | None = None, tz_offset_min: int = 0,
