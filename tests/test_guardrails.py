@@ -186,7 +186,7 @@ def test_credential_solicitation_short_circuits_rag_graph(store):
 def test_guardrail_catalog_covers_all_patronus_pillars_and_custom_registration():
     from ai_news.ui import guardrails_catalog_html
 
-    assert len(GUARDRAIL_CATALOG) == 15
+    assert len(GUARDRAIL_CATALOG) == 16
     assert any(r.id == "retrieval_budget" for r in GUARDRAIL_CATALOG)
     pillars = {r.pillar for r in GUARDRAIL_CATALOG}
     assert pillars == {"Technical", "Ethical", "Operational"}

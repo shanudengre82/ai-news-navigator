@@ -313,3 +313,18 @@ def test_trace_polish_run_and_fork_reset():
         "polish_links_preserved": 1.0,
     }
     _reset_client_after_fork()
+
+
+def test_langfuse_gets_the_user():
+    fake, users = FakeLangfuse(), []
+    FakeSpan.update_trace = lambda self, user_id=None: users.append(user_id)
+    try:
+        cfg = Settings(langfuse_public_key="pk", langfuse_secret_key="sk", langfuse_enabled=True)
+        who = {"id": "hf:1", "name": "ana", "kind": "hf", "warnings": 1}
+        with RagTracer("a question", cfg=cfg, client=fake, user=who) as tr:
+            tr.finish({"guardrail_blocked": False, "answer": "ok"})
+        trace_polish_run("draft", "out", "", client=fake, user=who)
+        trace_polish_run("draft", "out", "", client=fake)          # nobody known: no user is sent
+    finally:
+        del FakeSpan.update_trace
+    assert users == ["ana", "ana"] and fake.spans[0].metadata["user"] == who

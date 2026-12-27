@@ -21,13 +21,13 @@ from typing import Callable
 import gradio as gr
 
 from ai_news.atlas import collection_stats, research_map, topic_of
-from ai_news.chat_view import (can_continue, focus_html, focus_payload, full_html, last_answered, messages,
-                               meter_html, results_of, turn_of_message)
+from ai_news.chat_view import (can_continue, focus_html, focus_payload, full_html, gate_html, last_answered,
+                               messages, meter_html, results_of, turn_of_message)
 from ai_news.config import settings as app_settings
 from ai_news.fetchers.common import parse_iso
 from ai_news.guardrails import get_guardrail_catalog
 from ai_news.history import add_entry, find, history_html, make_entry, restore
-from ai_news.observability import read_recent_traces
+from ai_news.observability import read_recent_traces, trace_user
 from ai_news.post import (DEFAULT_PICKS, LINKEDIN_LIMIT, OTHER, TOPICS, WEEK_DAYS, category_count, draft_post,
                           fold_preview, topic_matches, topic_spec)
 from ai_news.rag.state import Candidate
@@ -35,6 +35,7 @@ from ai_news.schema import NewsItem
 from ai_news.search import DATE_WINDOWS, highlight, keyword_search
 from ai_news.session import Limits, as_session, carry_over, new_session, usage
 from ai_news.store import CorpusStore
+from ai_news.users import Accounts
 
 TYPE_CHOICES = [("All", "any"), ("Papers", "paper"), ("Blog posts", "blog")]
 EXAMPLES = [
@@ -833,6 +834,12 @@ CSS = """
 .nv-log a[href*="#nv-cite-"]:hover { background:color-mix(in srgb, var(--kept) 14%, transparent); }
 .nv-full-box { padding:14px 16px !important; border:1px solid var(--rule); border-left:3px solid var(--dropped);
   border-radius:4px; gap:12px !important; }
+/* above the input: sign in first, a warning, or why the input is gone */
+.nv-gate { padding:12px 16px; border:1px solid var(--rule); border-left:3px solid var(--dropped); border-radius:4px; }
+.nv-gate p { font-size:15px; line-height:1.5; color:var(--ink); margin:0; }
+.nv-chat:has(.nv-gate.closed) .nv-ex-box { display:none !important; }
+.nv-door { gap:10px !important; }
+.gradio-container .nv-login { align-self:flex-start; width:auto !important; flex:0 0 auto !important; }
 .nv-full-box button.secondary { border:1px solid var(--rule) !important; }
 .nv-full { font-size:15px; line-height:1.5; color:var(--ink); margin:0; }
 .nv-refs-for { font-size:13px; color:var(--graphite); margin:2px 0 0; overflow-wrap:anywhere; }
@@ -846,6 +853,7 @@ CSS = """
   border-radius:6px !important; padding:0 20px !important; margin-left:10px; min-height:44px; align-self:center; }
 .nv-ask .submit-button:hover { filter:brightness(.92); }
 .nv-filters { gap:12px !important; }
+.nv-filters > button.secondary { border:1px solid var(--rule) !important; align-self:flex-start; }
 .nv-hint { color:var(--graphite); font-size:15px; max-width:68ch; }
 
 /* the sieve */
@@ -914,6 +922,8 @@ CSS = """
 .nv-traces td { padding:9px 12px 9px 0; border-top:1px solid var(--rule); vertical-align:top; }
 .nv-traces td.prompt { max-width:340px; overflow-wrap:anywhere; font-family:var(--serif); font-size:15px; }
 .nv-traces td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.nv-users { margin:0 0 18px; }
+.nv-users ul { margin:4px 0 0; padding-left:18px; }
 .nv-traces details summary { cursor:pointer; font-size:12px; color:var(--graphite); }
 .nv-traces details pre { margin:6px 0 0; padding:8px; max-width:420px; max-height:220px; overflow:auto;
   font-size:12px; background:var(--field); border:1px solid var(--rule); border-radius:4px; white-space:pre-wrap; }
@@ -1656,6 +1666,27 @@ def guardrails_catalog_html() -> str:
     )
 
 
+def _utc(ts: int | None) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M") if ts else "—"
+
+
+def users_html(people: list[dict], limit: int) -> str:
+    """Everyone with a warning, with the prompts that earned them, so the owner can judge an unblock."""
+    if not people:
+        return '<div class="nv-traces nv-users"><p class="nv-hint">Nobody has a warning.</p></div>'
+    trs = []
+    for u in people:
+        blocked = u["blocked_at"] is not None
+        pill = '<span class="nv-guard-pill bad">Blocked</span>' if blocked \
+            else '<span class="nv-guard-pill warn">Warned</span>'
+        why = "".join(f'<li>{html.escape(_utc(w["ts"]))} · {html.escape(w["rule"])}: {html.escape(w["prompt"])}</li>'
+                      for w in u["warnings"])
+        trs.append(f'<tr><td>{html.escape(u["name"])}</td><td>{pill}</td><td>{len(u["warnings"])} of {limit}</td>'
+                   f'<td>{html.escape(_utc(u["blocked_at"]))}</td><td class="prompt"><ul>{why}</ul></td></tr>')
+    return ('<div class="nv-traces nv-users"><table><thead><tr><th>User</th><th>Status</th><th>Warnings</th>'
+            f'<th>Blocked since (UTC)</th><th>What they sent</th></tr></thead><tbody>{"".join(trs)}</tbody></table></div>')
+
+
 def traces_html(entries: list[dict], log_path: str = "") -> str:
     """Render the per-prompt Guardrails & PII trace table for the Traces tab."""
     if not entries:
@@ -1730,6 +1761,7 @@ def traces_html(entries: list[dict], log_path: str = "") -> str:
         inspect = f'<details><summary>Inspect</summary><pre>{detail_json}</pre></details>'
         trs.append(
             f'<tr><td style="white-space:nowrap;font-size:12px;color:var(--graphite)">{html.escape(ts)}</td>'
+            f'<td style="white-space:nowrap">{html.escape(str(trace_user(e).get("name") or "—"))}</td>'
             f'<td style="white-space:nowrap">{html.escape(ep)}</td>'
             f'<td class="prompt">{html.escape(prompt) or "—"}</td>'
             f'<td>{in_badge}</td><td>{pii_cell}</td><td>{out_cell}</td>'
@@ -1746,7 +1778,7 @@ def traces_html(entries: list[dict], log_path: str = "") -> str:
     )
     return (
         f'<div class="nv-traces">{summary}'
-        f'<table><thead><tr><th>UTC time</th><th>Source</th><th>Prompt (PII-redacted)</th>'
+        f'<table><thead><tr><th>UTC time</th><th>User</th><th>Source</th><th>Prompt (PII-redacted)</th>'
         f'<th>Input check</th><th>PII</th><th>Output check</th><th style="text-align:right">Latency</th>'
         f'<th>Details</th></tr></thead><tbody>{"".join(trs)}</tbody></table></div>'
     )
@@ -1865,7 +1897,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
              refresh_fn: Callable[[], str], pull_mode: bool = False,
              polish_fn: Callable[[str], tuple[str, str]] | None = None,
              chat_fn: Callable | None = None, limits: Limits = Limits(),
-             locate: Callable[[list[dict]], list[dict | None]] = lambda refs: [None] * len(refs)) -> gr.Blocks:
+             locate: Callable[[list[dict]], list[dict | None]] = lambda refs: [None] * len(refs),
+             accounts: Accounts | None = None, account_fn: Callable | None = None) -> gr.Blocks:
     """`assistant_fn` answers one question for the API and MCP tool; `chat_fn(message, session)` runs the chat page
     and yields chat_screen(...) tuples; `locate` places references on the map."""
 
@@ -2066,10 +2099,10 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         return (gr.update(choices=[(pick_label(it), it.id) for it in _picked(shown)], value=picked_ids or []),
                 shown, "" if new else query, f'<p class="nv-post-note">{html.escape(note)}</p>' if note else "")
 
-    def post_polish(text: str):
+    def post_polish(text: str, profile: gr.OAuthProfile | None = None, request: gr.Request | None = None):
         if polish_fn is None:
             return text, post_meta_html(text, "Rewriting needs the AI model, which is not loaded here.")
-        out, note = polish_fn(text)
+        out, note = polish_fn(text, profile, request)
         return out, post_meta_html(out, note or "Rewritten with AI. Check it before posting.")
 
     def weekly_post(topic: str = "Computer vision") -> str:
@@ -2081,8 +2114,21 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         preset = topic if topic in TOPICS else OTHER
         return post_topic(preset, topic)[3]
 
+    login = accounts is not None and accounts.login_required
+
+    def show_account(profile: gr.OAuthProfile | None = None, request: gr.Request | None = None):
+        """The gate above the input, whether the input is there, and whether the traces are."""
+        if account_fn is None:
+            return "", gr.update(visible=True), gr.update(visible=False), gr.update(visible=True)
+        me = account_fn(profile, request)
+        closed = not me["signed_in"] or me["standing"].blocked
+        return (gate_html(me["signed_in"], me["standing"]), gr.update(visible=not closed),
+                gr.update(visible=me["admin"]), gr.update(visible=not me["admin"]))
+
     with gr.Blocks(title="AI Research Navigator") as demo:
         masthead = gr.HTML(masthead_html(store))
+        if login:
+            gr.LoginButton("Sign in with Hugging Face", logout_value="Sign out ({})", size="sm", elem_classes="nv-login")
         with gr.Tabs():
             with gr.Tab("Ask"):
                 with gr.Row(elem_classes="nv-desk", equal_height=False):
@@ -2096,15 +2142,19 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                                           examples=[],  # offer_example adds one; a default would change under the cursor
                                           buttons=["copy"],
                                           layout="bubble", group_consecutive_messages=False)
-                        with gr.Column(elem_classes="nv-composer") as composer:
-                            msg = gr.Textbox(placeholder=ASK_PLACEHOLDER, show_label=False, lines=1, max_lines=4,
-                                             max_length=app_settings.guardrails_max_query_chars, submit_btn="Ask",
-                                             elem_classes="nv-ask")
-                        with gr.Column(elem_classes="nv-full-box", visible=False) as full_box:
-                            full_note = gr.HTML(elem_classes="nv-flush")
-                            with gr.Row():
-                                go_on = gr.Button("Continue in a new chat", variant="primary", size="md")
-                                fresh = gr.Button("Start fresh", variant="secondary", size="md")
+                        gate = gr.HTML(elem_classes="nv-flush")
+                        # around everything chat_screen shows and hides, so a new or reopened chat can't bring the
+                        # input back; the block itself is enforced in chat_fn
+                        with gr.Column(elem_classes="nv-door", visible=not login) as door:
+                            with gr.Column(elem_classes="nv-composer") as composer:
+                                msg = gr.Textbox(placeholder=ASK_PLACEHOLDER, show_label=False, lines=1, max_lines=4,
+                                                 max_length=app_settings.guardrails_max_query_chars, submit_btn="Ask",
+                                                 elem_classes="nv-ask")
+                            with gr.Column(elem_classes="nv-full-box", visible=False) as full_box:
+                                full_note = gr.HTML(elem_classes="nv-flush")
+                                with gr.Row():
+                                    go_on = gr.Button("Continue in a new chat", variant="primary", size="md")
+                                    fresh = gr.Button("Start fresh", variant="secondary", size="md")
                         with gr.Accordion("Past chats", open=False):
                             hist_view = gr.HTML(history_html([]), js_on_load=HIST_JS, elem_classes="nv-flush")
                             hist_clear = gr.Button("Clear all", size="sm", variant="secondary",
@@ -2243,26 +2293,54 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
 
             with gr.Tab("Traces") as traces_tab:
                 gr.HTML(guardrails_catalog_html(), elem_classes="nv-flush")
-                with gr.Row(elem_classes="nv-filters"):
-                    t_filter = gr.Radio(
-                        [("All prompts", "all"), ("Flagged / blocked", "flagged"),
-                         ("PII detected", "pii"), ("Post rewrites", "polish")],
-                        value="all", label="Show",
-                    )
-                    t_refresh = gr.Button("Refresh", size="sm", variant="secondary")
-                t_view = gr.HTML(elem_classes="nv-flush")
+                with gr.Column() as t_closed:
+                    gr.HTML('<p class="nv-hint">The recorded prompts are visible to the owner of this app only.</p>',
+                            elem_classes="nv-flush")
+                with gr.Column(visible=False) as t_open:
+                    t_people = gr.HTML(elem_classes="nv-flush")
+                    with gr.Row(elem_classes="nv-filters"):
+                        t_filter = gr.Radio(
+                            [("All prompts", "all"), ("Flagged / blocked", "flagged"),
+                             ("PII detected", "pii"), ("Post rewrites", "polish")],
+                            value="all", label="Show",
+                        )
+                        t_user = gr.Dropdown([("Everyone", "")], value="", label="User")
+                        t_unblock = gr.Button("Clear warnings and unblock", size="sm", variant="secondary", visible=False)
+                        t_refresh = gr.Button("Refresh", size="sm", variant="secondary")
+                    t_view = gr.HTML(elem_classes="nv-flush")
 
-                def traces_view(filter_mode: str = "all") -> str:
-                    entries = read_recent_traces(
-                        app_settings.trace_log_path,
-                        limit=app_settings.trace_max_entries,
-                        filter_mode=filter_mode,
-                    )
-                    return traces_html(entries, log_path=str(app_settings.trace_log_path))
+                def traces_view(filter_mode: str = "all", user_id: str = "", profile: gr.OAuthProfile | None = None):
+                    # hiding the column is not enough: a request can call this without the page
+                    if accounts is None or not accounts.is_admin(profile):
+                        return "", "", gr.update(choices=[("Everyone", "")], value=""), gr.update(visible=False)
+                    path = app_settings.trace_log_path
+                    people = accounts.book.people()
+                    seen = {u["id"]: u["name"] for u in map(trace_user, read_recent_traces(
+                        path, limit=app_settings.trace_max_entries)) if u.get("id")}
+                    seen.update({u["id"]: u["name"] for u in people})
+                    user_id = user_id if user_id in seen else ""
+                    entries = read_recent_traces(path, limit=app_settings.trace_max_entries, filter_mode=filter_mode,
+                                                 user_id=user_id or None)
+                    choices = [("Everyone", "")] + sorted(((n, i) for i, n in seen.items()), key=lambda c: c[0].lower())
+                    return (users_html(people, accounts.book.limit), traces_html(entries, log_path=str(path)),
+                            gr.update(choices=choices, value=user_id),
+                            gr.update(visible=any(u["id"] == user_id for u in people)))
 
-                t_filter.change(traces_view, t_filter, t_view, api_visibility="private")
-                t_refresh.click(traces_view, t_filter, t_view, api_visibility="private")
-                traces_tab.select(traces_view, t_filter, t_view, api_visibility="private")
+                def unblock(filter_mode: str, user_id: str, profile: gr.OAuthProfile | None = None):
+                    if accounts is not None and accounts.is_admin(profile) and user_id:
+                        accounts.book.unblock(user_id)
+                    return traces_view(filter_mode, user_id, profile)
+
+                t_in, t_out = [t_filter, t_user], [t_people, t_view, t_user, t_unblock]
+                t_filter.change(traces_view, t_in, t_out, api_visibility="private")
+                t_user.input(traces_view, t_in, t_out, api_visibility="private")
+                t_refresh.click(traces_view, t_in, t_out, api_visibility="private")
+                traces_tab.select(traces_view, t_in, t_out, api_visibility="private")
+                account_out = [gate, door, t_open, t_closed]
+                t_unblock.click(unblock, t_in, t_out, api_visibility="private").then(
+                    show_account, None, account_out, api_visibility="private")
+                for run in runs:
+                    run.then(show_account, None, account_out, api_visibility="private")
 
             with gr.Tab("Sources"):
                 stat = gr.HTML()
@@ -2287,7 +2365,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         demo.load(published_choices, None, b_published, api_visibility="private")
         demo.load(browse, b_inputs, b_out, api_visibility="private")
         demo.load(status, None, stat, api_name="status")
-        demo.load(traces_view, t_filter, t_view, api_visibility="private")
+        demo.load(show_account, None, account_out, api_visibility="private")
+        demo.load(traces_view, t_in, t_out, api_visibility="private")
         demo.load(lambda: masthead_html(store), None, masthead, api_visibility="private")
         demo.load(landing, None, [map_intro, stats, trend, map_payload], api_visibility="private")
         demo.load(post_topic, topic_in, topic_out, api_visibility="private")
