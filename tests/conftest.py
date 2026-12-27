@@ -1,3 +1,4 @@
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,6 +39,17 @@ def items():
         make_item("Diffusion models for video editing",
                   "Soft masks for pixel-level video diffusion editing.", age_days=200),
     ]
+
+
+@pytest.fixture(scope="session")
+def live(tmp_path_factory):
+    """The real app.py with scripted models, and its scripted LLM. Once for all tests: app.py is imported only once,
+    so a second load_app would return an LLM that the app does not use."""
+    os.environ["DATA_DIR"] = str(tmp_path_factory.mktemp("data"))
+    os.environ["TRACE_LOG_PATH"] = str(tmp_path_factory.mktemp("traces") / "t.jsonl")
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    from dev_app import load_app
+    return load_app()
 
 
 @pytest.fixture(autouse=True)

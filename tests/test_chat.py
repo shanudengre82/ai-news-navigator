@@ -2,27 +2,14 @@
 import html
 import json
 import re
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-
-from ai_news import chat_view  # noqa: E402
-from ai_news.session import add_turn, new_session, usage  # noqa: E402
+from ai_news import chat_view
+from ai_news.session import add_turn, new_session, usage
 
 CHAT, SIEVE, BOX, SESSION, RESULTS, METER, COMPOSER, FULL, NOTE, GO_ON, SIDE, FOCUS = range(12)
 Q = "approaches to test-time compute for reasoning"
-
-
-@pytest.fixture(scope="module")
-def live(tmp_path_factory):
-    import os
-    os.environ["DATA_DIR"] = str(tmp_path_factory.mktemp("data"))
-    os.environ["TRACE_LOG_PATH"] = str(tmp_path_factory.mktemp("traces") / "t.jsonl")
-    from dev_app import load_app
-    return load_app()
 
 
 def ask(app, question, session=None):
@@ -270,7 +257,7 @@ def test_restored_chats_read_their_papers_from_the_collection(live):
 def test_public_api_is_unchanged(live):
     app, _ = live
     public = {f.api_name for f in app.demo.fns.values() if f.api_visibility == "public"}
-    assert public == {"research_assistant", "search", "weekly_post", "refresh_now", "latest_feed", "status"}
+    assert public == {"research_assistant", "search", "weekly_post", "latest_feed", "status"}
     api = app.demo.get_api_info()["named_endpoints"]["/research_assistant"]
     assert [p["parameter_name"] for p in api["parameters"]] == ["message", "sources", "source_type", "window", "sort"]
     out = list(app.research_assistant(Q, [], "any", "Any time"))[-1]

@@ -292,13 +292,13 @@ first, then the newest). It is rebuilt only when the collection changes and take
 ## Storage and refresh (free)
 The corpus (`items.parquet`, `index.faiss`, `meta.json`) lives in a **Hugging Face Dataset repo**:
 1. On startup the Space downloads it.
-2. While the Space is awake, it refreshes every `REFRESH_HOURS` (6 by default) and pushes the result back.
-3. The **Sources** tab shows the health of each source and has a button to update the collection now.
+2. While the Space is awake, it refreshes every `REFRESH_HOURS` (168, a week, by default). In `fetch` mode it collects new items and pushes the result back; in `pull` mode it downloads the latest snapshot.
+3. The **Sources** tab shows the health of each source. An admin who has signed in, with the button at the top of the page, can press **Collect new papers now** there to fetch every source right away, in either mode, and save the result to the dataset. Other visitors do not see the button (`ADMIN_USERS` below says who is an admin). On your own machine it is always there.
 
 ## Configuration (Space secrets / variables)
 | Name | Default | Purpose |
 |---|---|---|
-| `HF_TOKEN` (secret) | – | Write token, used to push corpus refreshes to the dataset repo |
+| `HF_TOKEN` (secret) | – | Write token, used to push corpus refreshes to the dataset repo. In `pull` mode too, to save papers collected on demand |
 | `DATASET_REPO` | – | e.g. `your-name/ai-news-corpus` |
 | `LLM_BACKEND` | `local` | `local` runs a transformers model in-process; `api` uses the HF Inference API (free credits) |
 | `LLM_MODEL_ID` | `Qwen/Qwen2.5-7B-Instruct` | Any open chat model |
@@ -313,7 +313,7 @@ The corpus (`items.parquet`, `index.faiss`, `meta.json`) lives in a **Hugging Fa
 | `GUARDRAILS_ENABLED` | `true` | Enable input/output guardrails, indirect prompt-injection sanitization and PII checks |
 | `GUARDRAILS_PII_MODE` | `redact` | `redact`: mask detected PII and continue; `block`: refuse requests containing PII |
 | `LOGIN_REQUIRED` | on in a Space, else off | Asking and AI rewrites need a Hugging Face sign-in (`hf_oauth: true` in this file's header). Off locally: you are `local`, with owner rights |
-| `ADMIN_USERS` | the Space's owner | Comma-separated Hugging Face usernames that can see the traces and unblock users |
+| `ADMIN_USERS` | the Space's owner | Comma-separated Hugging Face usernames that can see the traces, unblock users and collect papers on demand. Set it if an organization owns the Space |
 | `MAX_WARNINGS` | `3` | Attempts to break the system before a user is blocked |
 | `USERS_REPO` | – | **Private** dataset that keeps warnings and blocks, e.g. `your-name/ai-news-users`; created on first use, needs `HF_TOKEN` with write access. Without it a restart clears them |
 | `CHAT_MAX_TURNS` | `12` | Questions per chat before a new one is needed |
@@ -346,7 +346,7 @@ DEV_USER=ana ADMIN_USERS=ana python scripts/dev_app.py
 ## Deploy with GitHub Actions (free)
 ```
 GitHub (push to main) ──► sync-to-hf.yml     ──► HF Space shanudengre82/ai-news-navigator (ZeroGPU)
-GitHub (every 12 h)   ──► refresh-corpus.yml ──► HF Dataset shanudengre82/ai-news-corpus ──► Space pulls it
+GitHub (weekly)       ──► refresh-corpus.yml ──► HF Dataset shanudengre82/ai-news-corpus ──► Space pulls it
 ```
 A free account can host Gradio Spaces only on **ZeroGPU**: up to 2 Spaces, and the account needs a verified email and must be older than 30 days.
 
@@ -361,13 +361,13 @@ A free account can host Gradio Spaces only on **ZeroGPU**: up to 2 Spaces, and t
 
    - `USERS_REPO=shanudengre82/ai-news-users` (warnings and blocks; the app creates it as a private dataset)
 
-   Add the secret `HF_TOKEN`, a token with write access: `USERS_REPO` needs it, and so does a private corpus dataset. Under **Settings → Hardware**, check that the hardware is **ZeroGPU**.
+   Add the secret `HF_TOKEN`, a token with write access to both datasets: `USERS_REPO` needs it, and so do collecting papers on demand and a private corpus dataset. Under **Settings → Hardware**, check that the hardware is **ZeroGPU**.
 3. Seed the data: on GitHub, open **Actions → Refresh corpus → Run workflow** (about 15–20 minutes).
 4. Push to `main`, or run **Actions → Sync to Hugging Face Space** by hand. The Space rebuilds with the new code.
 
 **What each workflow does**
 - `sync-to-hf.yml`: on every push to `main`, it uploads the code to the Space with `hf upload`. `tests/`, `data/` and `.github/` are not uploaded.
-- `refresh-corpus.yml`: every 12 hours, it fetches all sources on a CPU runner and embeds only the new items. It then pushes `items.parquet`, `index.faiss` and `meta.json` to the dataset. The Space picks up the new snapshot within `REFRESH_HOURS`.
+- `refresh-corpus.yml`: every Monday at 06:00 UTC, it fetches all sources on a CPU runner and embeds only the new items. It then pushes `items.parquet`, `index.faiss` and `meta.json` to the dataset. The Space picks up the new snapshot within `REFRESH_HOURS`.
 
 **Without GitHub**
 ```bash

@@ -11,6 +11,7 @@ if os.getenv("SPACE_ID"):  # on Spaces, keep caches and data in writable locatio
 import spaces  # noqa: E402  — must be imported before torch
 
 import logging  # noqa: E402
+from functools import partial  # noqa: E402
 
 import gradio as gr  # noqa: E402
 
@@ -98,7 +99,7 @@ accounts = Accounts(users, settings.login_required, settings.on_space, settings.
 if settings.on_space and not settings.users_repo:
     log.warning("USERS_REPO is not set: warnings and blocks are lost when the Space restarts")
 if settings.on_space and not settings.admin_users:
-    log.warning("no ADMIN_USERS: nobody can see the traces or unblock users")
+    log.warning("no ADMIN_USERS: nobody can see the traces, unblock users or collect papers on demand")
 
 SIGN_IN = "Sign in with Hugging Face first, with the button at the top of the page."
 BLOCKED = ("**You can no longer send messages.** This account was blocked for repeated attempts to break or misuse the "
@@ -110,12 +111,19 @@ SOURCE_NAMES = (["arXiv"] if sources_cfg.get("arxiv", {}).get("enabled") else []
                [f["name"] for f in sources_cfg.get("rss", [])]
 
 
-def run_refresh() -> str:
-    if settings.refresh_mode == "pull":
+def run_refresh(collect: bool = False) -> str:
+    """The scheduled refresh. `collect=True` is the admin's button: it fetches the sources even in pull mode, where
+    the schedule only downloads what the GitHub Action collected."""
+    pull_mode = settings.refresh_mode == "pull"
+    can_push = settings.push_to_hub and bool(settings.hf_token)
+    if pull_mode and not collect:
         msg = sync_from_hub(store)
+    elif pull_mode and not (can_push and settings.dataset_repo):
+        # Unsaved items would disappear at the next download, so do not spend minutes collecting them.
+        return ("Nothing was collected, because this app cannot save new papers. Set DATASET_REPO and the secret "
+                "HF_TOKEN (with write access to that dataset), and leave PUSH_TO_HUB on.")
     else:
-        msg = refresh(store, settings.sources_file, settings.lookback_days,
-                      push=settings.push_to_hub and bool(settings.hf_token))
+        msg = refresh(store, settings.sources_file, settings.lookback_days, push=can_push, pull_first=pull_mode)
     query_cache.clear()
     research_map(store, max_age_days=settings.map_refresh_days, force=True)
     return msg
@@ -348,9 +356,9 @@ def polish_post(draft: str, profile: gr.OAuthProfile | None = None,
         return draft, note
 
 
-demo = build_ui(store, SOURCE_NAMES, research_assistant, run_refresh, pull_mode=settings.refresh_mode == "pull",
-                polish_fn=polish_post, chat_fn=chat_turn, limits=LIMITS, locate=_locate, accounts=accounts,
-                account_fn=account_state)
+demo = build_ui(store, SOURCE_NAMES, research_assistant, partial(run_refresh, collect=True),
+                pull_mode=settings.refresh_mode == "pull", polish_fn=polish_post, chat_fn=chat_turn, limits=LIMITS,
+                locate=_locate, accounts=accounts, account_fn=account_state)
 
 if settings.refresh_hours > 0:
     scheduler.start(run_refresh, settings.refresh_hours,
