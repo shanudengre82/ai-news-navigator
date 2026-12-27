@@ -1294,6 +1294,41 @@ CSS = CSS.replace("%(topics_light)s", _topic_vars(TOPIC_LIGHT, "#9AA3B2")).repla
     "%(topics_dark)s", _topic_vars(TOPIC_DARK, "#5C6680")).replace("%(themes)s", theme_css())
 
 
+def outrank_gradio(css: str) -> str:
+    """The stylesheet after a stronger copy of its rules, so they beat Gradio's own in any loading order.
+
+    In the browser Gradio adds such a copy itself. With server-side rendering, which Spaces use, it does not,
+    and its own styles load after ours: headings, table cells, buttons and grey text then lose the app's look.
+    The copy goes first: Gradio's own copy of the phone rules has to come after it to win.
+    """
+    def stronger(selector: str) -> str:
+        if selector.startswith(".gradio-container"):  # wins a tie, still loses to Gradio's more specific rules
+            return f"html body {selector}"
+        return f".gradio-container.gradio-container .contain {selector}"
+
+    def copy(rules: str) -> str:
+        out = []
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", rules):
+            parts = [x.strip() for x in re.split(r",(?![^()]*\))", selectors)]
+            # :root, .dark and the themes only set variables, on elements outside .contain
+            parts = [stronger(x) for x in parts if not re.match(r":root|html|\.dark", x)]
+            if parts:
+                out.append(f"{', '.join(parts)} {{{body}}}")
+        return "\n".join(out)
+
+    out = []
+    for at, inner, rule in re.findall(r"(@[^{}]+)\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}|([^{}@]+\{[^{}]*\})",
+                                      re.sub(r"/\*.*?\*/", "", css, flags=re.S)):
+        if rule:
+            out.append(copy(rule))
+        elif at.startswith("@media"):
+            out.append(f"{at}{{\n{copy(inner)}\n}}")
+    return "\n".join(x for x in out if x) + "\n" + css
+
+
+CSS = outrank_gradio(CSS)
+
+
 def theme() -> gr.themes.Base:
     t = gr.themes.Base(
         font=[gr.themes.GoogleFont("Hanken Grotesk"), "ui-sans-serif", "system-ui", "sans-serif"],
@@ -1324,6 +1359,15 @@ def theme() -> gr.themes.Base:
         checkbox_label_background_fill_selected="#DDEFEC", checkbox_label_background_fill_selected_dark="#1E3A3A",
         shadow_drop="none", layout_gap="18px",
     )
+
+
+def theme_vars_css(t: gr.themes.Base) -> str:
+    """The theme's corner sizes and code font again, because Gradio's default :root also loads later on Spaces."""
+    names = [n for n in vars(t) if n.startswith("radius_") and n != "radius_size"] + ["font_mono"]
+    return "html:root { " + "; ".join(f"--{n.replace('_', '-')}:{getattr(t, n)}" for n in names) + "; }\n"
+
+
+CSS += theme_vars_css(theme())
 
 
 # ---------------------------------------------------------------- small formatting helpers
