@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import math
 import os
 import random
@@ -21,6 +22,7 @@ from typing import Callable
 import gradio as gr
 
 from ai_news.atlas import collection_stats, research_map, topic_of
+from ai_news.auth import is_admin
 from ai_news.chat_view import (can_continue, focus_html, focus_payload, full_html, last_answered, messages,
                                meter_html, results_of, turn_of_message)
 from ai_news.config import settings as app_settings
@@ -35,6 +37,8 @@ from ai_news.schema import NewsItem
 from ai_news.search import DATE_WINDOWS, highlight, keyword_search
 from ai_news.session import Limits, as_session, carry_over, new_session, usage
 from ai_news.store import CorpusStore
+
+log = logging.getLogger(__name__)
 
 TYPE_CHOICES = [("All", "any"), ("Papers", "paper"), ("Blog posts", "blog")]
 EXAMPLES = [
@@ -1865,9 +1869,11 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
              refresh_fn: Callable[[], str], pull_mode: bool = False,
              polish_fn: Callable[[str], tuple[str, str]] | None = None,
              chat_fn: Callable | None = None, limits: Limits = Limits(),
-             locate: Callable[[list[dict]], list[dict | None]] = lambda refs: [None] * len(refs)) -> gr.Blocks:
+             locate: Callable[[list[dict]], list[dict | None]] = lambda refs: [None] * len(refs),
+             admins: frozenset[str] | None = None) -> gr.Blocks:
     """`assistant_fn` answers one question for the API and MCP tool; `chat_fn(message, session)` runs the chat page
-    and yields chat_screen(...) tuples; `locate` places references on the map."""
+    and yields chat_screen(...) tuples; `locate` places references on the map. `refresh_fn` collects new papers, for
+    the Hugging Face users in `admins` only; None means there is no sign-in and anyone may."""
 
     def search(query: str, sources: list[str] | None = None, source_type: str = "any", window: str = ANY_TIME,
                sort: str = "relevance") -> str:
@@ -2007,15 +2013,20 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
             trs.append(f'<tr><td><span class="nv-dot {"ok" if ok else "bad"}"></span>{html.escape(name)}</td>'
                        f'<td class="n">{s["by_source"].get(name, 0):,}</td><td>{note}</td></tr>')
         where = ("New items are collected weekly by a GitHub Action and saved to a Hugging Face "
-                 "dataset; this app downloads the latest copy weekly (or on demand below)." if pull_mode else
-                 "This app collects new items on a weekly schedule (or on demand below).")
+                 "dataset; this app downloads the latest copy automatically." if pull_mode else
+                 "This app collects new items on a weekly schedule.")
         return (f'<div class="nv-sources"><p class="nv-hint">{s["total"]:,} items, updated {ago(s["last_refresh"])}. '
                 f'{where}</p><table><thead><tr><th>Source</th><th style="text-align:right">Items</th>'
                 f'<th>Last update</th></tr></thead><tbody>{"".join(trs)}</tbody></table></div>')
 
-    def refresh_now() -> tuple[str, str, str]:
-        """Update the collection now: fetch all sources (fetch mode, takes minutes) or download the latest
-        copy from the Hugging Face dataset (pull mode)."""
+    def admin_controls(profile: gr.OAuthProfile | None):
+        """Shows the collect button to an admin. Only a convenience: refresh_now does the real check."""
+        return gr.update(visible=is_admin(profile and profile.username, admins))
+
+    def refresh_now(profile: gr.OAuthProfile | None) -> tuple[str, str, str]:
+        """Collect new papers and posts from every source now. Admins only; takes minutes."""
+        if not is_admin(profile and profile.username, admins):
+            raise gr.Error("Only an admin of this app can collect new papers. Sign in with an admin account first.")
         msg = refresh_fn()
         return f'<p class="nv-hint">{html.escape(msg)}</p>', status(), masthead_html(store)
 
@@ -2266,10 +2277,23 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
 
             with gr.Tab("Sources"):
                 stat = gr.HTML()
-                btn = gr.Button("Download the latest copy" if pull_mode else "Collect new items now",
-                                variant="secondary", size="sm")
-                out = gr.HTML()
-                btn.click(refresh_now, None, [out, stat, masthead]).then(
+                with gr.Column(visible=admins is None) as admin_box:
+                    gr.HTML('<p class="nv-hint">Fetch every source and add what is new. This takes a few minutes.</p>')
+                    with gr.Row():
+                        btn = gr.Button("Collect new papers now", variant="primary", size="md", scale=0, min_width=240)
+                    out = gr.HTML()
+                if admins is not None:
+                    if os.getenv("OAUTH_CLIENT_ID"):  # Gradio cannot start with a login button but no OAuth settings
+                        with gr.Row():
+                            login = gr.LoginButton("Admin sign-in with Hugging Face", logout_value="Sign out {}",
+                                                   variant="secondary", size="sm", scale=0, min_width=280)
+                        # Gradio would publish the button's own page-load check as an API endpoint and MCP tool
+                        login.load_event_to_attach = None
+                        demo.load(login._check_login_status, None, login, api_visibility="private")
+                    else:
+                        log.warning("sign-in is off (README.md needs hf_oauth: true), so nobody can collect papers "
+                                    "on demand")
+                btn.click(refresh_now, None, [out, stat, masthead], concurrency_limit=1, api_visibility="private").then(
                     published_choices, None, b_published, api_visibility="private").then(
                     browse, b_inputs, b_out, api_visibility="private").then(
                     landing, None, [map_intro, stats, trend, map_payload], api_visibility="private").then(
@@ -2287,6 +2311,7 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         demo.load(published_choices, None, b_published, api_visibility="private")
         demo.load(browse, b_inputs, b_out, api_visibility="private")
         demo.load(status, None, stat, api_name="status")
+        demo.load(admin_controls, None, admin_box, api_visibility="private")
         demo.load(traces_view, t_filter, t_view, api_visibility="private")
         demo.load(lambda: masthead_html(store), None, masthead, api_visibility="private")
         demo.load(landing, None, [map_intro, stats, trend, map_payload], api_visibility="private")

@@ -91,6 +91,34 @@ def test_sync_from_hub_reloads_only_when_snapshot_changes(store, tmp_path):
     assert len(space.items) == len(store.items)
 
 
+def test_collecting_on_demand_adds_to_the_latest_snapshot(store, tmp_path, monkeypatch):
+    import shutil
+
+    from ai_news import ingest
+
+    remote = tmp_path / "remote"  # stands in for the HF Dataset repo
+    space = CorpusStore(tmp_path / "space", DeterministicFakeEmbedding(size=32), dataset_repo="me/corpus")
+    space.add([make_item("Only in the app's older copy")])
+    space.save()
+    store.data_dir = remote  # the GitHub Action has saved a newer snapshot since
+    store.mark_refreshed({"arXiv": "ok (1)"})
+    store.save()
+
+    new = make_item("Fresh paper on agents", "Tool-using agents.")
+    fetched, pushed = [], []
+    monkeypatch.setattr(ingest, "load_sources", lambda f: {})
+    monkeypatch.setattr(ingest, "fetch_all", lambda *a: fetched.append(1) or ([new], {"arXiv": "ok (1)"}))
+    space.push = lambda: pushed.append(set(space.items))
+
+    space.pull = lambda: False
+    assert "nothing was collected" in ingest.refresh(space, None, 30, pull_first=True)
+    assert not fetched and not pushed and len(space.items) == 1
+
+    space.pull = lambda: bool(shutil.copytree(remote, space.data_dir, dirs_exist_ok=True))
+    assert "added 1 new" in ingest.refresh(space, None, 30, pull_first=True)  # the lock was released
+    assert pushed == [set(store.items) | {new.id}]
+
+
 def test_keyword_search_returns_every_match(tmp_path):
     s = CorpusStore(tmp_path, DeterministicFakeEmbedding(size=8))
     s.add([make_item(f"Speculative decoding variant {i}", "Faster LLM decoding.") for i in range(80)]

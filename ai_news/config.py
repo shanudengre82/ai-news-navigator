@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ai_news.auth import parse_admins
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -57,6 +59,9 @@ class Settings:
     refresh_hours: float = field(default_factory=lambda: float(os.getenv("REFRESH_HOURS", "168")))
     refresh_on_start: bool = field(default_factory=lambda: _bool("REFRESH_ON_START", False))
     push_to_hub: bool = field(default_factory=lambda: _bool("PUSH_TO_HUB", True))
+    # Who may collect new papers on demand: the Space's owner (Hugging Face sets SPACE_AUTHOR_NAME) and ADMIN_USERS.
+    admin_users: frozenset[str] = field(default_factory=lambda: parse_admins(
+        os.getenv("SPACE_AUTHOR_NAME"), os.getenv("ADMIN_USERS")))
 
     # Weekly 3D research map cache + inference token optimizations
     map_refresh_days: float = field(default_factory=lambda: float(os.getenv("MAP_REFRESH_DAYS", "7")))
