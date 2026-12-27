@@ -109,4 +109,4 @@ def test_history_html_escapes_and_marks_active():
     assert "&lt;b&gt;bold&lt;/b&gt;" in out and "<b>bold" not in out
     assert f'data-nv-entry="{e["id"]}"' in out and "nv-hist-q on" in out and "10:00" in out
     assert "<details open><summary>Today</summary>" in out
-    assert "saved in this browser only" in history_html([])
+    assert "in this browser only" in history_html([])

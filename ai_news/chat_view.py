@@ -10,6 +10,7 @@ import json
 import re
 
 from ai_news.session import Usage, answered, cited
+from ai_news.users import Standing
 
 WORKING = "Reading your question…"
 _CITE = re.compile(r"\[(\d+)\](?!\()")
@@ -88,6 +89,23 @@ def full_html(can_continue: bool) -> str:
             else " Start a new one to keep going.")
     return ('<p class="nv-full"><strong>This chat has reached its limit.</strong> Long chats make answers slower and '
             f'less focused.{more} You can still read this one here.</p>')
+
+
+def gate_html(signed_in: bool, standing: Standing | None) -> str:
+    """Above the input: how to start for a signed-out visitor, a reminder after a warning, or why it is closed."""
+    if not signed_in:
+        return ('<div class="nv-gate closed" role="status"><p><strong>Sign in with Hugging Face to ask.</strong> Use the '
+                'button at the top of the page. Your username and your questions (personal data masked) are recorded, '
+                'and only the owner of this app can see them.</p></div>')
+    if standing is None or not standing.warnings:
+        return ""
+    if standing.blocked:
+        return ('<div class="nv-gate closed" role="status"><p><strong>You can no longer send messages.</strong> This '
+                'account was blocked for repeated attempts to break or misuse the assistant. If you think this is a '
+                'mistake, contact the owner of this app.</p></div>')
+    left = standing.limit - standing.warnings
+    return (f'<div class="nv-gate" role="status"><p><strong>Warning {standing.warnings} of {standing.limit}.</strong> '
+            f'After {left} more, you won\'t be able to send messages.</p></div>')
 
 
 def focus_payload(session: dict, locate, active: int | None = None) -> dict:

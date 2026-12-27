@@ -229,6 +229,18 @@ GUARDRAIL_CATALOG: tuple[GuardrailSpec, ...] = (
         ),
     ),
     GuardrailSpec(
+        id="user_standing",
+        name="User Warnings & Blocking",
+        pillar="Operational",
+        stage="Input",
+        action="block",
+        description=(
+            "Ties every question to a signed-in user. An attempt to break the system (prompt injection, asking for "
+            "credentials or personal data, severe harm, abuse) earns a warning; after the last allowed warning the "
+            "user can no longer send messages until the owner unblocks them. Honest mistakes never count."
+        ),
+    ),
+    GuardrailSpec(
         id="audit_tracing",
         name="Per-Prompt Audit Tracing",
         pillar="Operational",
@@ -236,7 +248,8 @@ GUARDRAIL_CATALOG: tuple[GuardrailSpec, ...] = (
         action="audit",
         description=(
             "Records a PII-redacted JSONL audit trail (and optional Langfuse trace) for every Ask, "
-            "cached Ask, and Post rewrite, capturing per-guardrail verdicts, latency, spans, and scores."
+            "cached Ask, and Post rewrite, capturing the user, per-guardrail verdicts, latency, spans, and scores. "
+            "Only the owner can see it."
         ),
     ),
 )
@@ -272,6 +285,19 @@ def _check(rule_id: str, status: str, detail: str = "") -> GuardrailCheckResult:
     return GuardrailCheckResult(
         id=spec.id, name=spec.name, pillar=spec.pillar, stage=spec.stage, status=status, detail=detail
     )
+
+
+# Blocks that look like an attempt to break the system, as opposed to a mistake or an off-topic question.
+WARNING_RULES = frozenset({"prompt_injection", "credential_solicitation", "severe_harm", "toxicity_moderation"})
+
+
+def warning_rule(checks: Iterable[dict]) -> str | None:
+    """The rule a refused prompt gets a warning for, if any. Self-harm is refused but never punished: that visitor
+    may need help."""
+    for c in checks:
+        if c.get("status") == "blocked" and c.get("id") in WARNING_RULES and c.get("detail") != "self_harm":
+            return c["id"]
+    return None
 
 
 check_result = _check  # for checks made outside this module (the chat session budget)
@@ -822,6 +848,10 @@ def _check_text(
             sanitized_history=sanitized_hist,
             pii=combined_pii,
             blocked_reason=(
+                "I'm not able to help with this, but you don't have to deal with it alone. If you might act on these "
+                "thoughts, please call your local emergency number now. You can find a free, confidential helpline "
+                "in your country at https://findahelpline.com."
+                if unsafe_cat == "self_harm" else
                 "I cannot help with that request. I am an AI research assistant that searches and "
                 "summarizes published AI papers and news."
             ),

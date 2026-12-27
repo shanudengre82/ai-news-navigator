@@ -14,6 +14,7 @@ from ai_news.chat_view import WORKING
 from ai_news.observability import RagTracer, build_guardrail_report
 from ai_news.session import Limits, add_turn
 from ai_news.store import CorpusStore
+from ai_news.users import Standing
 from ai_news.ui import (REF_PAGE, STEP_LABEL, STEP_NOTE, answer_md, chat_screen, references_html, sieve_html)
 
 log = logging.getLogger(__name__)
@@ -44,7 +45,8 @@ def step_of(node: str, delta: dict) -> dict:
 
 
 def run_events(graph, store: CorpusStore, question: str, history: list[str], filters: dict, memory: str = "",
-               pinned: list[dict] | None = None, session_info: dict | None = None) -> Iterator[dict]:
+               pinned: list[dict] | None = None, session_info: dict | None = None,
+               user: dict | None = None) -> Iterator[dict]:
     """Events: {"total", "steps", "trace"} per graph node, then a final one with "answer" + "references"
     (or "error"). Steps carry real counts from the graph state, for the sieve visualization."""
     trace: list[str] = []
@@ -57,7 +59,7 @@ def run_events(graph, store: CorpusStore, question: str, history: list[str], fil
                  "pinned": pinned or [], "session_info": session_info or {}}
         final: dict = dict(state)
         with RagTracer(question, corpus_size=total, filters=filters, history_len=len(history),
-                       session_info=session_info) as tracer:
+                       session_info=session_info, user=user) as tracer:
             cbs = tracer.langchain_callbacks()
             stream_kwargs: dict[str, Any] = {"stream_mode": "updates"}
             if cbs:
@@ -78,6 +80,23 @@ def run_events(graph, store: CorpusStore, question: str, history: list[str], fil
         log.exception("assistant failed")
         yield {"error": f"{type(e).__name__}: {e}"[:500], "total": total, "steps": list(steps),
                "trace": list(trace)}
+
+
+def refused_events(answer: str, report: dict, total: int, trace: list[str] | None = None) -> Iterator[dict]:
+    """The events of a question refused before the graph ran, in the shape `run_events` gives them."""
+    yield {"total": total, "steps": [step_of("input_guardrail", {})], "trace": list(trace or []), "answer": answer,
+           "references": [], "summarized": 0, "guardrail_report": report}
+
+
+def warning_text(standing: Standing) -> str:
+    """What a refused attack adds to its answer."""
+    if standing.blocked:
+        return (f"**Warning {standing.warnings} of {standing.limit}: you can no longer send messages.** This account was "
+                "blocked for repeated attempts to break or misuse the assistant. If you think this is a mistake, "
+                "contact the owner of this app.")
+    left = standing.limit - standing.warnings
+    return (f"**Warning {standing.warnings} of {standing.limit}.** This looked like an attempt to break or misuse the "
+            f"assistant. After {left} more, you won't be able to send messages.")
 
 
 def error_message(err: str) -> str:
