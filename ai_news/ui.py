@@ -949,6 +949,8 @@ CSS = """
 .nv-ask .submit-button { background:var(--kept) !important; color:var(--on-kept) !important; font-weight:600;
   border-radius:6px !important; padding:0 20px !important; margin-left:10px; min-height:44px; align-self:center; }
 .nv-ask .submit-button:hover { filter:brightness(.92); }
+/* Gradio's grey behind form fields shows as faint lines at some display scales */
+.form { background:transparent; }
 .nv-filters { gap:12px !important; }
 .nv-filters > button.secondary { border:1px solid var(--rule) !important; align-self:flex-start; }
 .nv-hint { color:var(--graphite); font-size:15px; max-width:68ch; }
