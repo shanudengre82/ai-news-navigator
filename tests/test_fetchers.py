@@ -1,6 +1,7 @@
 import json
 
 from ai_news.fetchers import arxiv, hf_papers, rss
+from ai_news.fetchers.arxiv import search as live_search  # the real one: scripts/dev_app.py replaces arxiv.search
 from ai_news.schema import canonical_url, make_id
 from conftest import FIXTURES
 
@@ -67,3 +68,31 @@ def test_parse_arxiv_rss_skips_replacements():
     assert it.summary == "We speed up LLM inference with draft models."
     assert it.authors == ["Ada Lovelace", "Alan Turing"]
     assert it.pdf_url == "https://arxiv.org/pdf/2610.11111"
+
+
+def test_live_search_fails_fast_inside_the_gpu_window(monkeypatch):
+    """It runs inside the 60 s GPU call: one attempt, short timeouts, and no sleeping on Retry-After."""
+    import httpx
+    import pytest
+
+    from ai_news.fetchers import common
+    calls, sleeps = [], []
+    monkeypatch.setattr(common.time, "sleep", sleeps.append)
+
+    def slow(url, **kw):
+        calls.append(kw["timeout"])
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(common.httpx, "get", slow)
+    with pytest.raises(httpx.ReadTimeout):
+        live_search("mixture of experts")
+    assert len(calls) == 1 and calls[0].connect + calls[0].read <= 15
+
+    def throttled(url, **kw):
+        calls.append(kw["timeout"])
+        return httpx.Response(429, headers={"Retry-After": "60"}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(common.httpx, "get", throttled)
+    with pytest.raises(httpx.HTTPStatusError):
+        live_search("mixture of experts")
+    assert len(calls) == 2 and sleeps == []

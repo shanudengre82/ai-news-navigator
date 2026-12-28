@@ -13,7 +13,7 @@ USER_AGENT = "ai-news-navigator/1.0 (+https://huggingface.co/spaces; open-source
 _TAG = re.compile(r"<[^>]+>")
 
 
-def http_get(url: str, *, params: dict | None = None, timeout: float = 30.0, retries: int = 2,
+def http_get(url: str, *, params: dict | None = None, timeout: float | httpx.Timeout = 30.0, retries: int = 2,
              backoff: float = 3.0) -> httpx.Response:
     last: Exception | None = None
     for attempt in range(retries + 1):
