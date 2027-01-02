@@ -28,7 +28,7 @@ from ai_news.fetchers.common import parse_iso
 from ai_news.guardrails import get_guardrail_catalog
 from ai_news.history import add_entry, find, history_html, make_entry, restore
 from ai_news.observability import read_recent_traces, trace_user
-from ai_news.post import (DEFAULT_PICKS, LINKEDIN_LIMIT, OTHER, TOPICS, WEEK_DAYS, category_count, draft_post,
+from ai_news.post import (DEFAULT_PICKS, LINKEDIN_LIMIT, OTHER, TOPICS, URL_RE, WEEK_DAYS, category_count, draft_post,
                           fold_preview, topic_matches, topic_spec)
 from ai_news.rag.state import Candidate
 from ai_news.schema import NewsItem
@@ -226,6 +226,12 @@ CITE_JS = """
 })();
 """
 # wide screens only: on a phone it would open the keyboard
+# LinkedIn takes plain text only, so the post's text is copied, not the preview's links and bold
+COPY_POST_JS = """async (text) => {
+  try { await navigator.clipboard.writeText(text || ''); return 'Copied'; }
+  catch (e) { return 'Could not copy: use the Edit tab'; }
+}"""
+COPY_RESET_JS = "() => new Promise(done => setTimeout(() => done('Copy post'), 1800))"
 FOCUS_BOX_JS = ("() => { if (matchMedia('(min-width: 821px)').matches) setTimeout(() => document.querySelector("
                 "'.nv-composer textarea:not([disabled])')?.focus({preventScroll: true}), 60); }")
 MAP_JS = r"""
@@ -1235,6 +1241,13 @@ button.nv-hist-clear { border:1px solid var(--rule) !important; padding:3px 10px
 .nv-picks label span { font-family:var(--serif); font-size:16px; line-height:1.4; color:var(--ink); }
 .nv-picks .wrap { gap:0 !important; flex-direction:column; }
 .nv-post-text textarea { font-size:15px !important; line-height:1.55 !important; }
+.nv-post-view { font-size:15px; line-height:1.55; color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere;
+  margin:0; padding:12px 14px; border:1px solid var(--rule); border-radius:4px; background:var(--field); }
+.nv-post-view a { padding:0 !important; color:var(--ink); text-decoration:underline; text-decoration-color:var(--kept);
+  text-underline-offset:3px; }
+.nv-post-view a strong { font-weight:700; color:inherit; }
+.nv-post-view a:hover { text-decoration-thickness:2px; }
+.nv-post-view a:focus-visible { outline:2px solid var(--kept); outline-offset:2px; }
 .nv-post-meta p { font-size:13px; line-height:1.5; color:var(--graphite); margin:6px 0 0; max-width:68ch; }
 .nv-post-meta q { color:var(--ink); }
 .nv-post-meta .over { color:var(--dropped); font-weight:600; }
@@ -1991,7 +2004,8 @@ def chat_screen(session: dict, limits: Limits, locate: Callable, pending: str | 
 # ---------------------------------------------------------------- layout
 # ---------------------------------------------------------------- the Post tab: a weekly LinkedIn roundup
 POST_INTRO = ("Pick a topic to get a LinkedIn post about its papers and blog posts from the last 7 days. "
-              "Tick or untick items to change the post, edit the text if you like, then copy it.")
+              "Tick or untick items to change the post, edit the text if you like, then copy it. Only you, the owner "
+              "of this app, can see this tab.")
 
 
 def pick_label(it: NewsItem) -> str:
@@ -2011,15 +2025,37 @@ def picks_head(n: int, topic: str) -> str:
             f'The top {min(n, DEFAULT_PICKS)} are in the post.</p>')
 
 
-def post_meta_html(text: str, note: str = "") -> str:
-    """Length against LinkedIn's limit, what shows before "see more", and any note from the last action."""
+def _trim_url(url: str) -> str:
+    """The link without the punctuation that follows it in a sentence. A closing bracket stays if the link opened it."""
+    while url and (url[-1] in ".,;:!?'\"*>]" or (url[-1] == ")" and url.count(")") > url.count("("))):
+        url = url[:-1]
+    return url
+
+
+def post_html(text: str) -> str:
+    """The post as its readers will see it, with every link bold and clickable."""
+    text, out, end = text or "", [], 0
+    for m in URL_RE.finditer(text):
+        url = html.escape(_trim_url(m.group()))
+        out += [html.escape(text[end:m.start()]),
+                f'<a href="{url}" target="_blank" rel="noopener"><strong>{url}</strong></a>']
+        end = m.start() + len(_trim_url(m.group()))
+    return f'<div class="nv-post-view">{"".join(out)}{html.escape(text[end:])}</div>'
+
+
+def post_note_html(note: str) -> str:
+    """What the last action did, or nothing."""
+    return f'<p class="nv-post-note">{html.escape(note)}</p>' if note else ""
+
+
+def post_meta_html(text: str) -> str:
+    """Length against LinkedIn's limit and what shows before "see more"."""
     n = len(text or "")
     over = n > LINKEDIN_LIMIT
     count = (f'<span class="{"over" if over else ""}">{n:,} of {LINKEDIN_LIMIT:,} characters'
              f'{" — shorten it before posting" if over else ""}.</span>')
     fold = (f' Readers see this before "see more": <q>{html.escape(fold_preview(text))}</q>' if text else "")
-    note = f'<p class="nv-post-note">{html.escape(note)}</p>' if note else ""
-    return f'<div class="nv-post-meta"><p>{count}{fold}</p>{note}</div>'
+    return f'<div class="nv-post-meta"><p>{count}{fold}</p></div>'
 
 
 def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable,
@@ -2030,7 +2066,7 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
              accounts: Accounts | None = None, account_fn: Callable | None = None) -> gr.Blocks:
     """`assistant_fn` answers one question for the API and MCP tool; `chat_fn(message, session)` runs the chat page
     and yields chat_screen(...) tuples; `locate` places references on the map. `refresh_fn` collects new papers,
-    which only an admin of `accounts` may start."""
+    which only an admin of `accounts` may start; the Post and Sources tabs are for that admin too."""
 
     def search(query: str, sources: list[str] | None = None, source_type: str = "any", window: str = ANY_TIME,
                sort: str = "relevance") -> str:
@@ -2168,8 +2204,18 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
             return gr.skip()
         return ANY_TIME if day == current else day
 
-    def status() -> str:
-        """Collection size, last update time and the health of each source."""
+    def is_owner(profile: gr.OAuthProfile | None) -> bool:
+        return accounts is not None and accounts.is_admin(profile)
+
+    def show_owner_tabs(profile: gr.OAuthProfile | None = None):
+        """Shows the Post and Sources tabs to an admin. Only a convenience: a request can call their handlers without
+        the page, so each of them checks again."""
+        return [gr.update(visible=is_owner(profile))] * 2
+
+    def status(profile: gr.OAuthProfile | None = None) -> str:
+        """Collection size, last update time and the health of each source. Admins only."""
+        if not is_owner(profile):
+            return ""
         s = store.stats()
         names = sorted(set(s["by_source"]) | set(s["source_status"]), key=lambda k: -s["by_source"].get(k, 0))
         trs = []
@@ -2186,19 +2232,12 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 f'{where}</p><table><thead><tr><th>Source</th><th style="text-align:right">Items</th>'
                 f'<th>Last update</th></tr></thead><tbody>{"".join(trs)}</tbody></table></div>')
 
-    def may_collect(profile: gr.OAuthProfile | None) -> bool:
-        return accounts is not None and accounts.is_admin(profile)
-
-    def show_collect(profile: gr.OAuthProfile | None = None):
-        """Shows the collect button to an admin. Only a convenience: refresh_now does the real check."""
-        return gr.update(visible=may_collect(profile))
-
     def refresh_now(profile: gr.OAuthProfile | None = None) -> tuple[str, str, str]:
         """Collect new papers and posts from every source now. Admins only; takes minutes."""
-        if not may_collect(profile):
+        if not is_owner(profile):
             raise gr.Error("Only an admin of this app can collect new papers. Sign in with an admin account first.")
         msg = refresh_fn()
-        return f'<p class="nv-hint">{html.escape(msg)}</p>', status(), masthead_html(store)
+        return f'<p class="nv-hint">{html.escape(msg)}</p>', status(profile), masthead_html(store)
 
     def map_data(*_) -> dict:  # Gradio passes the JS call's arguments; this takes none
         """The research map (topics, papers, links); fetched by the map's own script, not part of the API."""
@@ -2222,8 +2261,10 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         ids = sorted((i for i in picked_ids or [] if i in order), key=order.get)
         return draft_post(name, _picked(ids), spec["tags"], category_count(store, spec["categories"]))
 
-    def post_topic(topic: str, custom: str):
+    def post_topic(topic: str, custom: str, profile: gr.OAuthProfile | None = None):
         """A topic was picked: list the week's best matches, tick the top few and draft the post."""
+        if not is_owner(profile):
+            return [gr.skip()] * 7
         name, spec = topic_spec(topic, custom)
         matches = [it for it, _ in topic_matches(store, spec["query"], spec["categories"])] if name else []
         shown = [it.id for it in matches]
@@ -2231,36 +2272,36 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         text = _post_for(topic, custom, picked, shown)
         return (picks_head(len(shown), name), gr.update(choices=[(pick_label(it), it.id) for it in matches],
                                                         value=picked),
-                shown, text, post_meta_html(text))
+                shown, text, post_html(text), post_meta_html(text), "")
 
-    def post_rebuild(topic: str, custom: str, picked_ids: list[str], shown: list[str]):
+    def post_rebuild(topic: str, custom: str, picked_ids: list[str], shown: list[str],
+                     profile: gr.OAuthProfile | None = None):
+        if not is_owner(profile):
+            return [gr.skip()] * 4
         text = _post_for(topic, custom, picked_ids, shown)
-        return text, post_meta_html(text)
+        return text, post_html(text), post_meta_html(text), ""
 
-    def post_find(query: str, picked_ids: list[str], shown: list[str]):
+    def post_find(query: str, picked_ids: list[str], shown: list[str], profile: gr.OAuthProfile | None = None):
         """Add this week's keyword matches to the end of the list, unticked."""
+        if not is_owner(profile):
+            return [gr.skip()] * 4
         found = [it for it, _ in keyword_search(store, query, days=WEEK_DAYS, limit=10)] if query.strip() else []
         new = [it.id for it in found if it.id not in shown]
         shown = shown + new
         note = (f"Added {len(new)} from this week to the end of the list; tick them to use them." if new else
                 "Nothing new from this week matches that." if query.strip() else "")
         return (gr.update(choices=[(pick_label(it), it.id) for it in _picked(shown)], value=picked_ids or []),
-                shown, "" if new else query, f'<p class="nv-post-note">{html.escape(note)}</p>' if note else "")
+                shown, "" if new else query, post_note_html(note))
 
     def post_polish(text: str, profile: gr.OAuthProfile | None = None, request: gr.Request | None = None):
+        if not is_owner(profile):
+            return [gr.skip()] * 4
         if polish_fn is None:
-            return text, post_meta_html(text, "Rewriting needs the AI model, which is not loaded here.")
-        out, note = polish_fn(text, profile, request)
-        return out, post_meta_html(out, note or "Rewritten with AI. Check it before posting.")
-
-    def weekly_post(topic: str = "Computer vision") -> str:
-        """A ready-to-post LinkedIn roundup of the last 7 days' papers and blog posts on a topic.
-
-        Args:
-            topic: one of the preset topics (e.g. "Computer vision", "Time series forecasting") or any free text
-        """
-        preset = topic if topic in TOPICS else OTHER
-        return post_topic(preset, topic)[3]
+            out, note = text, "Rewriting needs the AI model, which is not loaded here."
+        else:
+            out, note = polish_fn(text, profile, request)
+        return (out, post_html(out), post_meta_html(out),
+                post_note_html(note or "Rewritten with AI. Check it before posting."))
 
     login = accounts is not None and accounts.login_required
 
@@ -2405,7 +2446,7 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 gr.api(search, api_name="search")
                 gr.api(latest, api_name="latest_feed")
 
-            with gr.Tab("Post"):
+            with gr.Tab("Post", visible=False) as post_tab:  # show_owner_tabs opens it
                 gr.HTML(f'<p class="nv-hint">{POST_INTRO}</p>', elem_classes="nv-flush")
                 with gr.Row(elem_classes="nv-post-topics", equal_height=False):
                     p_topic = gr.Radio(list(TOPICS) + [OTHER], value=next(iter(TOPICS)), label="Topic", scale=4)
@@ -2419,10 +2460,16 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                         p_found = gr.HTML(elem_classes="nv-flush")
                         p_picks = gr.CheckboxGroup([], value=[], show_label=False, elem_classes="nv-picks")
                     with gr.Column(scale=1, min_width=320, elem_classes="nv-post-out"):
-                        p_text = gr.Textbox(label="Your post", lines=20, max_lines=48, buttons=["copy"],
-                                            elem_classes="nv-post-text")
+                        with gr.Tabs():
+                            with gr.Tab("Preview"):
+                                p_view = gr.HTML(post_html(""), elem_classes="nv-flush")
+                            with gr.Tab("Edit"):
+                                p_text = gr.Textbox(label="Your post", lines=20, max_lines=48, buttons=["copy"],
+                                                    elem_classes="nv-post-text")
                         p_meta = gr.HTML(post_meta_html(""), elem_classes="nv-flush")
+                        p_note = gr.HTML(elem_classes="nv-flush")
                         with gr.Row(elem_classes="nv-post-actions"):
+                            p_copy = gr.Button("Copy post", variant="secondary", size="sm")
                             p_polish = gr.Button("Rewrite with AI", variant="secondary", size="sm",
                                                  visible=polish_fn is not None)
                             p_rebuild = gr.Button("Rebuild from the list", variant="secondary", size="sm")
@@ -2430,19 +2477,25 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                                 'text edits last.</p>', elem_classes="nv-flush")
                 p_shown = gr.State([])
                 topic_in = [p_topic, p_custom]
-                topic_out = [p_head, p_picks, p_shown, p_text, p_meta]
+                # every handler that sets the text sets the preview as well: the textbox is not on the page while its tab
+                # is closed, so its change event cannot be relied on
+                post_out = [p_text, p_view, p_meta, p_note]
+                topic_out = [p_head, p_picks, p_shown, *post_out]
                 p_topic.change(lambda t: gr.update(visible=t == OTHER), p_topic, p_custom, api_visibility="private")
                 p_topic.change(post_topic, topic_in, topic_out, api_visibility="private")
                 p_custom.submit(post_topic, topic_in, topic_out, api_visibility="private")
-                p_picks.input(post_rebuild, topic_in + [p_picks, p_shown], [p_text, p_meta],
+                p_picks.input(post_rebuild, topic_in + [p_picks, p_shown], post_out,
                               api_visibility="private")
-                p_rebuild.click(post_rebuild, topic_in + [p_picks, p_shown], [p_text, p_meta],
+                p_rebuild.click(post_rebuild, topic_in + [p_picks, p_shown], post_out,
                                 api_visibility="private")
                 p_find.submit(post_find, [p_find, p_picks, p_shown], [p_picks, p_shown, p_find, p_found],
                               api_visibility="private")
-                p_text.input(lambda t: post_meta_html(t), p_text, p_meta, api_visibility="private")
-                p_polish.click(post_polish, p_text, [p_text, p_meta], api_visibility="private")
-                gr.api(weekly_post, api_name="weekly_post")
+                # change, not input: Gradio's textbox sends input on key presses only, so never for Backspace or Cut
+                p_text.change(lambda t: (post_html(t), post_meta_html(t)), p_text, [p_view, p_meta],
+                              trigger_mode="always_last", show_progress="hidden", api_visibility="private")
+                p_polish.click(post_polish, p_text, post_out, api_visibility="private")
+                p_copy.click(None, p_text, p_copy, js=COPY_POST_JS, api_visibility="private").then(
+                    None, None, p_copy, js=COPY_RESET_JS, api_visibility="private")
 
             with gr.Tab("Traces") as traces_tab:
                 gr.HTML(guardrails_catalog_html(), elem_classes="nv-flush")
@@ -2495,8 +2548,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 for run in runs:
                     run.then(show_account, None, account_out, api_visibility="private")
 
-            with gr.Tab("Sources"):
-                with gr.Column(visible=False) as collect_box:  # above the table, which is longer than a screen
+            with gr.Tab("Sources", visible=False) as sources_tab:  # show_owner_tabs opens it
+                with gr.Column():  # above the table, which is longer than a screen
                     gr.HTML('<p class="nv-hint">Fetch every source and add what is new. This takes a few minutes.</p>')
                     with gr.Row():
                         btn = gr.Button("Collect new papers now", variant="primary", size="md", scale=0, min_width=240)
@@ -2519,9 +2572,9 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         demo.load(None, js=FOCUS_BOX_JS, api_visibility="private")
         demo.load(published_choices, None, b_published, api_visibility="private")
         demo.load(browse, b_inputs, b_out, api_visibility="private")
-        demo.load(status, None, stat, api_name="status")
+        demo.load(status, None, stat, api_visibility="private")
         demo.load(show_account, None, account_out, api_visibility="private")
-        demo.load(show_collect, None, collect_box, api_visibility="private")
+        demo.load(show_owner_tabs, None, [post_tab, sources_tab], api_visibility="private")
         demo.load(traces_view, t_in, t_out, api_visibility="private")
         demo.load(lambda: masthead_html(store), None, masthead, api_visibility="private")
         demo.load(landing, None, [stats, map_payload], api_visibility="private")

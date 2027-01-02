@@ -25,7 +25,7 @@ flowchart TD
         UI_Ask["Ask Tab / MCP Tool"]
         UI_Browse["Browse Tab (Last 10 Days & BM25 Search)"]
         UI_Map["3D Research Map (FAISS KMeans + PCA)"]
-        UI_Post["Post Tab (Weekly LinkedIn Draft)"]
+        UI_Post["Post Tab (Weekly LinkedIn Draft, Owner Only)"]
     end
 
     Store --> UI_Browse
@@ -238,7 +238,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 |---|---|---|---|
 | **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the warnings and blocks, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
 | **Scripted dev app** | The real app with a made-up corpus and canned model replies | `scripts/dev_app.py` runs the whole interface with no downloads or GPU. The chat tests use it to check the limits, the follow-ups and the map's focus end to end. | `scripts/dev_app.py`, `tests/test_chat.py` |
-| **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: status, search and a full assistant answer. | `scripts/smoke_test.py` |
+| **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: search and a full assistant answer. | `scripts/smoke_test.py` |
 | **Playwright** | Browser automation (development only, not deployed) | Took screenshots at desktop and phone sizes in light and dark mode while the interface was being designed. | (local tooling) |
 
 ### Why these choices

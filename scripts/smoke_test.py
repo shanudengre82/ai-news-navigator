@@ -18,9 +18,6 @@ def main(target: str) -> None:
     api = c.view_api(print_info=False, return_format="dict")
     print("endpoints:", sorted(api["named_endpoints"]))
 
-    status = c.predict(api_name="/status")
-    print("status:", status.splitlines()[0])
-
     html = c.predict("language model reasoning", [], "any", "Any time", "relevance", api_name="/search")
     urls = re.findall(r'href="(https?://[^"]+)"', html)
     print(f"search: {len(urls)} links, e.g. {urls[:2]}")

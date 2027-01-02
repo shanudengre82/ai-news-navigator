@@ -27,7 +27,7 @@ Keep up with AI research without paying for anything. The app collects new paper
 - **Browse**: the last 10 days of papers and posts, grouped by date with the most upvoted first. On top are the size of the collection and a chart of new papers per day; pick a day in it to see all of that day. Type keywords and the same list becomes a BM25 search over the whole collection, with every match (50 at a time). Filter by source, type and date and choose the sort order in either case. Put a phrase in `"quotes"` to require it word for word.
 - **Research map**: above the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper, or expand the map to explore it. Newer papers have a stronger colour. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Browse list. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
 - **Themes**: pick Ink, Black and white, Sunset (yellow and orange) or Ocean from the menu at the top right; each has a light and a dark version, and your choice is remembered in your browser.
-- **Post**: pick a topic (computer vision, time series forecasting, AI agents… or your own) and get a ready-to-post LinkedIn roundup of its papers and blog posts from the last 7 days. Tick or untick items, add more by keyword, edit the text and copy it; *Rewrite with AI* polishes the draft with the same open LLM. Also available as the `weekly_post` API/MCP tool.
+- **Post** (only the app's owner sees this tab): pick a topic (computer vision, time series forecasting, AI agents… or your own) and get a ready-to-post LinkedIn roundup of its papers and blog posts from the last 7 days. Tick or untick items, add more by keyword, edit the text and copy it; the preview shows its links in bold, and a click opens the page. *Rewrite with AI* polishes the draft with the same open LLM.
 
 ## Sources (all free and open; edit `config/sources.yaml`)
 | Kind | Sources |
@@ -63,7 +63,7 @@ flowchart TD
         UI_Ask["Ask Tab / MCP Tool"]
         UI_Browse["Browse Tab (Last 10 Days & BM25 Search)"]
         UI_Map["3D Research Map (FAISS KMeans + PCA)"]
-        UI_Post["Post Tab (Weekly LinkedIn Draft)"]
+        UI_Post["Post Tab (Weekly LinkedIn Draft, Owner Only)"]
     end
 
     Store --> UI_Browse
@@ -276,7 +276,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 |---|---|---|---|
 | **pytest** | Python's standard testing tool | Tests the parsers on saved feed samples, the warnings and blocks, the deduplication, search filters, the graph's routing (fake LLM), the error handling, the sieve and the fork safety. It also checks that this page names every dependency. | `tests/` |
 | **Scripted dev app** | The real app with a made-up corpus and canned model replies | `scripts/dev_app.py` runs the whole interface with no downloads or GPU. The chat tests use it to check the limits, the follow-ups and the map's focus end to end. | `scripts/dev_app.py`, `tests/test_chat.py` |
-| **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: status, search and a full assistant answer. | `scripts/smoke_test.py` |
+| **`gradio_client`** | Gradio's Python client | `scripts/smoke_test.py` calls the running app or Space end to end: search and a full assistant answer. | `scripts/smoke_test.py` |
 | **Playwright** | Browser automation (development only, not deployed) | Took screenshots at desktop and phone sizes in light and dark mode while the interface was being designed. | (local tooling) |
 
 ### Why these choices
@@ -297,7 +297,7 @@ first, then the newest). It is rebuilt only when the collection changes and take
 The corpus (`items.parquet`, `index.faiss`, `meta.json`) lives in a **Hugging Face Dataset repo**:
 1. On startup the Space downloads it.
 2. While the Space is awake, it refreshes every `REFRESH_HOURS` (168, a week, by default). In `fetch` mode it collects new items and pushes the result back; in `pull` mode it downloads the latest snapshot.
-3. The **Sources** tab shows the health of each source. An admin who has signed in, with the button at the top of the page, can press **Collect new papers now** there to fetch every source right away, in either mode, and save the result to the dataset. Other visitors do not see the button (`ADMIN_USERS` below says who is an admin). On your own machine it is always there.
+3. The **Sources** tab shows the health of each source. **Collect new papers now** there fetches every source right away, in either mode, and saves the result to the dataset. Only an admin who has signed in, with the button at the top of the page, sees this tab (`ADMIN_USERS` below says who is an admin). On your own machine it is always there.
 
 ## Configuration (Space secrets / variables)
 | Name | Default | Purpose |
@@ -317,7 +317,7 @@ The corpus (`items.parquet`, `index.faiss`, `meta.json`) lives in a **Hugging Fa
 | `GUARDRAILS_ENABLED` | `true` | Enable input/output guardrails, indirect prompt-injection sanitization and PII checks |
 | `GUARDRAILS_PII_MODE` | `redact` | `redact`: mask detected PII and continue; `block`: refuse requests containing PII |
 | `LOGIN_REQUIRED` | on in a Space, else off | Asking and AI rewrites need a Hugging Face sign-in (`hf_oauth: true` in this file's header). Off locally: you are `local`, with owner rights |
-| `ADMIN_USERS` | the Space's owner | Comma-separated Hugging Face usernames that can see the traces, unblock users and collect papers on demand. Set it if an organization owns the Space |
+| `ADMIN_USERS` | the Space's owner | Comma-separated Hugging Face usernames that can see the Post and Sources tabs and the traces, unblock users and collect papers on demand. Set it if an organization owns the Space |
 | `MAX_WARNINGS` | `3` | Attempts to break the system before a user is blocked |
 | `USERS_REPO` | – | **Private** dataset that keeps warnings and blocks, e.g. `your-name/ai-news-users`; created on first use, needs `HF_TOKEN` with write access. Without it a restart clears them |
 | `CHAT_MAX_TURNS` | `12` | Questions per chat before a new one is needed |
@@ -343,7 +343,7 @@ python scripts/build_corpus.py --days 14 --no-push      # build the local corpus
 LLM_MODEL_ID=Qwen/Qwen2.5-3B-Instruct REFRESH_HOURS=0 python app.py
 # Or work on the interface with a sample corpus and scripted answers: no models, corpus or token needed.
 python scripts/dev_app.py
-# The same with a made-up signed-in user who is also the owner, to try warnings, blocks and the Traces tab:
+# The same with a made-up signed-in user who is also the owner, to try warnings, blocks and the tabs only the owner sees:
 DEV_USER=ana ADMIN_USERS=ana python scripts/dev_app.py
 ```
 
