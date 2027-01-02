@@ -2,6 +2,7 @@
 import inspect
 import re
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding
@@ -93,6 +94,32 @@ def test_published_lists_the_windows_then_the_days(demo):
     values = [v for _, v in update["choices"]]
     assert values[0] == update["value"] == "Any time" and values[6] == TODAY and len(values) == 8
     assert update["choices"][6][0].endswith("(60)")
+
+
+def test_a_day_picked_in_the_chart_sets_the_published_filter(demo):
+    pick = fn(demo, "pick_day")
+
+    def click(day, current="Any time"):
+        return pick(SimpleNamespace(_data={"day": day}), current)
+
+    yesterday = (NOW.date() - timedelta(days=1)).isoformat()
+    assert click(TODAY) == TODAY and click(yesterday, TODAY) == yesterday
+    assert click(TODAY, TODAY) == "Any time"  # the same day again: every day is back
+    for bad in ((NOW.date() - timedelta(days=5)).isoformat(), "not a day", None, ["x"]):  # not in the filter's choices
+        assert click(bad) == {"__type__": "update"}
+    assert pick(SimpleNamespace(_data=None), TODAY) == {"__type__": "update"}
+
+
+def test_the_stats_sit_on_top_of_browse_and_every_bar_has_a_list(demo):
+    tabs = next(b for b in demo.blocks.values() if type(b).__name__ == "Tabs")
+    first = next(t for t in tabs.children if t.label == "Browse").children[0]
+    event = next(f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "landing")
+    assert event.outputs[0] is first
+    page = fn(demo, "landing")()[0]
+    assert len(re.findall(r'class="nv-bar[" ]', page)) == LATEST_DAYS
+    choices = {v for _, v in fn(demo, "published_choices")()["choices"]}
+    days = re.findall(r'data-nv-day="([^"]+)"', page)
+    assert len(days) == 2 and set(days) <= choices
 
 
 def test_the_api_keeps_its_arguments_and_survives_bad_ones(demo):

@@ -110,7 +110,9 @@ def test_stats_html(store, tmp_path):
     out = stats_html(stats)
     assert f"<dd>{stats['total']:,}</dd>" in out and "<dd>1</dd>" in out and "same as last week" in out
     assert "last 14 days" in out and "Busiest day:" in out and out.count("<table>") == 1
-    assert len(re.findall(r'class="nv-bar[" ]', out)) == 14 and out.count("data-nv-day=") == 14
+    # only the three days with something published can be picked: the list has nothing to show for the others
+    assert len(re.findall(r'class="nv-bar[" ]', out)) == 14 and out.count("data-nv-day=") == 3
+    assert "Pick a day to list it below" in out and "on the map<" not in out
     assert 'popovertarget="nv-days-pop"' in out and 'id="nv-days-pop" class="nv-pop nv-days" popover' in out
 
 
@@ -134,7 +136,9 @@ def test_papers_chart_bars():
     out = papers_chart(days)
     assert len(re.findall(r'class="nv-bar[" ]', out)) == 14
     assert "so far today" in out  # the last day is today, still filling
-    assert 'data-nv-day="2026-10-01"' in out and "--tone:0%" in out and "--tone:100%" in out
+    assert "--tone:0%" in out and "--tone:100%" in out
+    assert 'data-nv-day="2026-10-01"' not in out and out.count('role="button"') == 13  # nothing came out on the first day
+    assert 'aria-label="' in out and "Show this day" in out
 
 
 def test_topic_colour_in_tags(monkeypatch):
