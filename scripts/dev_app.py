@@ -6,7 +6,8 @@ For working on the interface and for checking the chat end to end. The answers a
 (guardrails, retrieval, session limits, the map) is the real code. Set DEV_LATENCY (seconds per model call) to see
 the working states, and CHAT_MAX_TURNS to reach the limit sooner. Ask something containing "fail" to see an error.
 Set DEV_USER to a made-up username to work on signing in, warnings and blocks as on a Space, and ADMIN_USERS to the same
-name to see the Traces tab too. Without it there is no sign-in and you are "local".
+name to see what only the owner sees: the Post and Sources tabs and the recorded traces. Without it there is no
+sign-in and you are "local", with the owner's rights.
 """
 
 from __future__ import annotations

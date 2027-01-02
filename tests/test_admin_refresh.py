@@ -1,4 +1,4 @@
-"""Collecting new papers on demand: only an admin may, and only when the result can be kept."""
+"""The Post and Sources tabs are the owner's. Collecting new papers also needs somewhere to keep them."""
 from dataclasses import replace
 
 import gradio as gr
@@ -23,6 +23,10 @@ def build(tmp_path, on_space=True):
     return demo, calls
 
 
+OWNER_HANDLERS = {"post_topic": ("Computer vision", ""), "post_rebuild": ("Computer vision", "", [], []),
+                  "post_find": ("vision", [], []), "post_polish": ("a draft",)}
+
+
 def event(demo, name):
     return next(f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == name)
 
@@ -34,28 +38,55 @@ def test_visitors_cannot_collect(tmp_path, who):
     with pytest.raises(gr.Error, match="Only an admin"):
         event(demo, "refresh_now").fn(who)
     assert not calls
-    assert event(demo, "show_collect").fn(who)["visible"] is False
+
+
+@pytest.mark.parametrize("who", [None, "visitor"])
+def test_visitors_get_nothing_from_the_owner_tabs(tmp_path, monkeypatch, who):
+    """Their handlers can be called without the page, so a hidden tab is not enough."""
+    demo, _ = build(tmp_path)
+    who = who and profile(who)
+    monkeypatch.setattr("ai_news.ui.topic_matches", lambda *a, **k: pytest.fail("searched for a visitor"))
+    monkeypatch.setattr("ai_news.ui.keyword_search", lambda *a, **k: pytest.fail("searched for a visitor"))
+    assert [u["visible"] for u in event(demo, "show_owner_tabs").fn(who)] == [False, False]
+    assert event(demo, "status").fn(who) == ""
+    for name, args in OWNER_HANDLERS.items():
+        ev = event(demo, name)
+        assert ev.fn(*args, who) == [gr.skip()] * len(ev.outputs), name
+
+
+def test_the_owner_gets_both_tabs(tmp_path):
+    demo, _ = build(tmp_path)
+    owner = profile("owner")
+    assert [u["visible"] for u in event(demo, "show_owner_tabs").fn(owner)] == [True, True]
+    assert "<table>" in event(demo, "status").fn(owner)
+    for name, args in OWNER_HANDLERS.items():
+        ev = event(demo, name)
+        out = ev.fn(*args, owner)
+        assert len(out) == len(ev.outputs) and gr.skip() not in out, name
+        assert ev.api_visibility == "private"
 
 
 def test_an_admin_collects(tmp_path):
     demo, calls = build(tmp_path)
     out, _, _ = event(demo, "refresh_now").fn(profile("owner"))
     assert len(calls) == 1 and "Fetched &lt;3&gt; items" in out
-    assert event(demo, "show_collect").fn(profile("owner"))["visible"] is True
     assert event(demo, "refresh_now").api_visibility == "private"
 
 
 def test_on_your_own_machine_anyone_may_collect(tmp_path):
     demo, calls = build(tmp_path, on_space=False)
     event(demo, "refresh_now").fn(None)
-    assert len(calls) == 1 and event(demo, "show_collect").fn(None)["visible"] is True
+    assert len(calls) == 1
+    assert [u["visible"] for u in event(demo, "show_owner_tabs").fn(None)] == [True, True]
 
 
-def test_the_button_starts_hidden(tmp_path):
+def test_the_owner_tabs_start_hidden(tmp_path):
     demo, _ = build(tmp_path)
     button = next(b for b in demo.blocks.values() if getattr(b, "value", "") == "Collect new papers now")
+    tabs = {b.label: b for b in demo.blocks.values() if isinstance(b, gr.Tab)}
+    assert [name for name, tab in tabs.items() if tab.visible is False] == ["Post", "Sources"]
     box = button.parent.parent  # the column around the button's row
-    assert box.visible is False
+    assert box.parent is tabs["Sources"]
     assert box.parent.children[0] is box  # above the table of sources, which would push it off the screen
 
 

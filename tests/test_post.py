@@ -3,6 +3,7 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from ai_news.post import (LINKEDIN_LIMIT, category_count, OTHER, camel_tags, draft_post, fold_preview, keep_links, takeaway,
                           topic_matches, topic_spec)
 from ai_news.store import CorpusStore
+from ai_news.ui import post_html
 from conftest import make_item
 
 
@@ -72,6 +73,25 @@ def test_draft_post_contents_and_limit():
 def test_draft_post_nothing_picked():
     assert "Tick a few" in draft_post("Computer vision", [], [])
     assert draft_post("", [make_item("Paper A")], []) == ""
+
+
+def test_post_html_makes_links_bold_and_clickable():
+    def link(url):
+        return f'<a href="{url}" target="_blank" rel="noopener"><strong>{url}</strong></a>'
+
+    a, b = "https://www.marktechpost.com/2026/12/27/top-12-voice-ai-technologies-of-2026/", "https://arxiv.org/abs/2611.00001"
+    assert post_html(f"1. Voice AI\n{a}\n\n2. Paper\n{b}") == (
+        f'<div class="nv-post-view">1. Voice AI\n{link(a)}\n\n2. Paper\n{link(b)}</div>')
+    assert f"(see {link(b)})." in post_html(f"(see {b}).")  # the sentence's punctuation is not part of the link
+    wiki = "https://en.wikipedia.org/wiki/Attention_(machine_learning)"
+    assert link(wiki) in post_html(wiki)
+    assert post_html("") == post_html(None) == '<div class="nv-post-view"></div>'
+
+
+def test_post_html_escapes_everything():
+    out = post_html('<script>x</script> https://a.org/?q=1&r="onclick=x <b> javascript:alert(1)')
+    assert "<script>" not in out and "<b>" not in out and out.count("<a ") == 1
+    assert 'href="https://a.org/?q=1&amp;r=&quot;onclick=x"' in out
 
 
 def test_category_count(tmp_path):
