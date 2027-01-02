@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 import feedparser
+import httpx
 
 from ai_news.fetchers.common import http_get, parse_iso, struct_to_iso
 from ai_news.schema import NewsItem
@@ -15,6 +16,9 @@ from ai_news.schema import NewsItem
 log = logging.getLogger(__name__)
 API = "https://export.arxiv.org/api/query"
 RSS = "https://rss.arxiv.org/rss/"
+# Live search runs inside the 60 s GPU window, which must also fit the LLM calls: fail fast, no retry. The API
+# normally answers in 1-3 s (measured Dec 2026).
+SEARCH_TIMEOUT = httpx.Timeout(8.0, connect=4.0)
 _RSS_PREFIX = re.compile(r"^arXiv:\S+\s+Announce Type:\s*\S+\s+Abstract:\s*", re.IGNORECASE)
 
 
@@ -73,7 +77,7 @@ def search(query: str, max_results: int = 15) -> list[NewsItem]:
     words = [re.sub(r"[^\w\-]", "", w) for w in query.split()]
     terms = " AND ".join(f"all:{w}" for w in words if len(w) > 2) or f"all:{query}"
     r = http_get(API, params={"search_query": terms, "sortBy": "relevance", "max_results": max_results * 2},
-                 timeout=45, retries=1, backoff=5)
+                 timeout=SEARCH_TIMEOUT, retries=0)
     # Filter to CS / stat.ML after the fact (wildcard category clauses get throttled).
     papers = [p for p in parse_feed(r.content)
               if any(c.startswith("cs.") or c == "stat.ML" for c in p.categories)]
