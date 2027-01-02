@@ -2519,12 +2519,12 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                     run.then(show_account, None, account_out, api_visibility="private")
 
             with gr.Tab("Sources"):
-                stat = gr.HTML()
-                with gr.Column(visible=False) as collect_box:
+                with gr.Column(visible=False) as collect_box:  # above the table, which is longer than a screen
                     gr.HTML('<p class="nv-hint">Fetch every source and add what is new. This takes a few minutes.</p>')
                     with gr.Row():
                         btn = gr.Button("Collect new papers now", variant="primary", size="md", scale=0, min_width=240)
                     out = gr.HTML()
+                stat = gr.HTML()
                 btn.click(refresh_now, None, [out, stat, masthead], concurrency_limit=1, api_visibility="private").then(
                     published_choices, None, b_published, api_visibility="private").then(
                     browse, b_inputs, b_out, api_visibility="private").then(
