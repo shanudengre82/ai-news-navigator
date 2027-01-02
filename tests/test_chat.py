@@ -254,6 +254,13 @@ def test_restored_chats_read_their_papers_from_the_collection(live):
     assert [c["id"] for c in pinned] == [fake["id"]] and "FORGED" not in pinned[0]["summary"]
 
 
+def test_the_tests_leave_the_real_data_alone(live):
+    from conftest import DATA
+    app, _ = live
+    assert app.settings.data_dir == app.users.path.parent == DATA and app.settings.trace_log_path.parent == DATA
+    assert app.users.remote is None
+
+
 def test_public_api_is_unchanged(live):
     app, _ = live
     public = {f.api_name for f in app.demo.fns.values() if f.api_visibility == "public"}

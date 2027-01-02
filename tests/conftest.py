@@ -1,5 +1,8 @@
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -7,6 +10,14 @@ import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Before anything from ai_news is imported: its settings read these once, on import. Set any later, the tests would use
+# the real ./data, where the attacks they send add up to a block of the "local" user.
+DATA = Path(tempfile.mkdtemp(prefix="ainews-tests-"))
+atexit.register(shutil.rmtree, DATA, ignore_errors=True)
+os.environ["DATA_DIR"] = str(DATA)
+os.environ["TRACE_LOG_PATH"] = str(DATA / "traces.jsonl")
+os.environ.pop("USERS_REPO", None)  # nor the shared list of warnings and blocks
 
 from ai_news.schema import NewsItem  # noqa: E402
 from ai_news.store import CorpusStore  # noqa: E402
@@ -42,11 +53,9 @@ def items():
 
 
 @pytest.fixture(scope="session")
-def live(tmp_path_factory):
+def live():
     """The real app.py with scripted models, and its scripted LLM. Once for all tests: app.py is imported only once,
     so a second load_app would return an LLM that the app does not use."""
-    os.environ["DATA_DIR"] = str(tmp_path_factory.mktemp("data"))
-    os.environ["TRACE_LOG_PATH"] = str(tmp_path_factory.mktemp("traces") / "t.jsonl")
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
     from dev_app import load_app
     return load_app()
