@@ -365,13 +365,16 @@ def test_the_panel_lists_the_references_of_the_shown_answer(live):
 
 
 def test_page_order_and_shared_columns(live):
-    """The map over the chat and the stats over the references, on the same 75/25 split; the panel scrolls inside."""
+    """Only the map, then the chat beside its references on a 75/25 split; the panel scrolls inside."""
     app, _ = live
     from ai_news import ui
     where = {c: b for b in app.demo.blocks.values() for c in (getattr(b, "elem_classes", None) or [])}
     page = where["nv-ask-page"]
     assert [b.elem_classes for b in page.children] == [["nv-band"], ["nv-work"]]
-    assert [[c.scale for c in row.children] for row in page.children] == [[3, 1], [3, 1]]
+    assert [c.scale for c in where["nv-work"].children] == [3, 1]
+    assert [type(c).__name__ for c in where["nv-band"].children] == ["HTML"] * 3  # the map and its two hidden data holders
+    assert "<input" not in ui.MAP_HTML and "nv-map-find" not in ui.MAP_JS + ui.CSS  # searching is on the Browse tab
+    assert "nv-day" not in ui.MAP_JS
     assert [c.elem_classes for c in where["nv-work"].children] == [["nv-chat"], ["nv-side"]]
     tabs = where["nv-side"].children[0]
     assert [t.id for t in tabs.children] == ["refs", "steps", "history"]

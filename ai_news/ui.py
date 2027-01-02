@@ -123,16 +123,30 @@ MAP_HTML = """
   <div class="nv-map-canvas"></div>
   <div class="nv-map-labels" aria-hidden="true"></div>
   <div class="nv-map-bar">
-    <input class="nv-map-find" type="search" list="nv-map-titles" placeholder="Find a paper by title"
-           aria-label="Find a paper by title"><datalist id="nv-map-titles"></datalist>
     <button type="button" class="nv-map-reset">Reset view</button>
     <button type="button" class="nv-map-size" aria-expanded="false">Expand</button>
   </div>
-  <p class="nv-map-hint">Drag to turn, scroll to zoom, right-drag to pan. Click a paper or a topic.</p>
+  <p class="nv-map-hint">Drag to turn, scroll to zoom, right-drag to pan. Click a paper or a topic. Newer papers have a stronger colour.</p>
   <aside class="nv-map-card" hidden aria-live="polite"></aside>
   <p class="nv-map-msg">Loading the map…</p>
 </section>
 """
+# the bars on the Browse tab: a day picked by mouse or keyboard goes to the server, which sets the Published filter
+STATS_JS = """
+const pick = e => {
+  const b = e.target.closest('[data-nv-day]');
+  if (!b) return;
+  e.preventDefault();
+  trigger('click', {day: b.dataset.nvDay});
+};
+element.addEventListener('click', pick);
+element.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
+"""
+# marks the bar of the day the Published filter holds, however it was picked
+MARK_DAY_JS = """(day) => document.querySelectorAll('.nv-bar[data-nv-day]').forEach(b => {
+  const on = b.dataset.nvDay === day;
+  b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+})"""
 # the history panel: a click on a saved question sends its id; expanding a group stays in the browser
 HIST_JS = """
 element.addEventListener('click', e => {
@@ -221,7 +235,6 @@ MAP_JS = r"""
   root.dataset.ready = '1';
   const box = root.querySelector('.nv-map-canvas'), labelsEl = root.querySelector('.nv-map-labels');
   const card = root.querySelector('.nv-map-card'), msg = root.querySelector('.nv-map-msg');
-  const find = root.querySelector('.nv-map-find');
   const say = t => { msg.textContent = t; msg.hidden = !t; };
   const meta = p => [p.s, p.d].concat(p.v ? [p.v + (p.v === 1 ? ' upvote' : ' upvotes')] : []).map(esc).join(', ');
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -262,12 +275,10 @@ MAP_JS = r"""
   const members = T.map(() => []);
   papers.forEach(p => members[p.g] && members[p.g].push(p.i));
   members.forEach(m => m.sort((a, b) => (P[b].v - P[a].v) || P[b].d.localeCompare(P[a].d)));
-  const list = root.querySelector('#nv-map-titles');
-  list.innerHTML = P.map(p => `<option value="${esc(p.t)}">`).join('');
 
   // colour: papers on a teal ramp by recency (newest strongest), hubs in ink; a selection dims the rest
   const days = P.map(p => Date.parse(p.d) || 0).filter(Boolean);
-  // the same 14 days as the bars beside the map, ending today (UTC): older papers stay pale
+  // over the last 14 days, ending today (UTC): older papers stay pale
   const DAY = 864e5, now = new Date(), d1 = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const d0 = d1 - 13 * DAY;
   let pal = {};
@@ -403,7 +414,7 @@ MAP_JS = r"""
   function openPaper(i) {
     const p = papers[i];
     sel = p; lit = new Set([p.id, 't' + p.g, ...near[i].map(x => x[0])]);
-    repaint(); markDay(null);
+    repaint();
     const nb = near[i].slice(0, 8), num = cur.get(p.id);
     show(`<button type="button" class="nv-map-kicker nv-dot" style="--c:${topicVar(p.g)}" data-g="${p.g}">${esc(T[p.g] ? T[p.g].label : '')}</button>
       <a class="nv-map-title" href="${esc(p.u)}" target="_blank" rel="noopener">${esc(p.t)}</a>
@@ -418,29 +429,13 @@ MAP_JS = r"""
     if (!T[g]) return;
     const h = hubs[g];
     sel = h; lit = new Set([h.id, ...members[g]]);
-    repaint(); markDay(null);
+    repaint();
     show(`<p class="nv-map-kicker nv-dot" style="--c:${topicVar(g)}">Topic</p><p class="nv-map-title">${esc(T[g].label)}</p>
       <p class="nv-map-meta">${T[g].size} papers, most upvoted and newest first</p>
       <ol>${members[g].slice(0, 10).map(paperBtn).join('')}</ol>`);
     fly(h);
   }
-  function openDay(day, label) {
-    const ids = papers.filter(p => p.d === day && !p.ghost).map(p => p.i)
-      .sort((a, b) => (P[b].v - P[a].v) || P[a].t.localeCompare(P[b].t));
-    sel = null; lit = new Set(ids);
-    repaint(); markDay(day);
-    show(`<p class="nv-map-kicker">Published on</p><p class="nv-map-title">${esc(label || day)}</p>
-      <p class="nv-map-meta">${ids.length ? ids.length + (ids.length === 1 ? ' paper' : ' papers') + ' on the map, most upvoted first'
-                                           : 'No paper from this day is on the map'}</p>
-      <ol>${ids.slice(0, 12).map(paperBtn).join('')}</ol>`);
-    if (ids.length) Graph.zoomToFit(900, 60, n => lit.has(n.id));
-  }
-  // the picked day stays marked in the strip until the selection changes
-  const markDay = day => document.querySelectorAll('[data-nv-day]').forEach(b => {
-    const on = b.dataset.nvDay === day;
-    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
-  });
-  function clear() { sel = null; lit = null; card.hidden = true; repaint(); markDay(null); }
+  function clear() { sel = null; lit = null; card.hidden = true; repaint(); }
   card.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -449,26 +444,9 @@ MAP_JS = r"""
     else if (b.dataset.g) openTopic(+b.dataset.g);
   });
   root.querySelector('.nv-map-reset').addEventListener('click', () => { clear(); overview(); });
-  const go = () => {
-    const q = find.value.trim().toLowerCase();
-    if (!q) return;
-    const i = P.findIndex(p => p.t.toLowerCase() === q);
-    const j = i >= 0 ? i : P.findIndex(p => p.t.toLowerCase().includes(q));
-    if (j >= 0) openPaper(j); else show('<p class="nv-map-meta">No paper title contains that.</p>');
-  };
-  find.addEventListener('change', go);
-  find.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  // a day in the bars beside the map lights that day's papers
-  const pick = e => {
-    const d = e.target.closest && e.target.closest('[data-nv-day]');
-    if (d) { e.preventDefault(); openDay(d.dataset.nvDay, d.dataset.nvLabel); }
-  };
-  document.addEventListener('click', pick);
   document.addEventListener('keydown', e => {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-nv-day]')) pick(e);
-    else if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector(':popover-open')) {
-      if (!card.hidden) clear(); else if (root.classList.contains('big')) resize(false);
-    }
+    if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector(':popover-open')) return;
+    if (!card.hidden) clear(); else if (root.classList.contains('big')) resize(false);
   });
   // slim by default, so the chat fits under it; Expand gives it most of the window
   const sizer = root.querySelector('.nv-map-size');
@@ -582,7 +560,7 @@ MAP_JS = r"""
   const place = () => {
     const cam = Graph.camera(), f = cam.position.clone(), W = box.clientWidth, H = box.clientHeight;
     cam.getWorldDirection(f);
-    const taken = [[0, 0, barEnd, 48]];  // the search bar; then every name placed so far
+    const taken = [[0, 0, barEnd, 48]];  // the buttons; then every name placed so far
     // the open topic first, then the largest: a name that would cover one already placed is left out
     const open = sel && sel.hub ? [sel.g] : [];
     for (const g of open.concat(rank)) {
@@ -620,7 +598,7 @@ MAP_JS = r"""
     if (!box.clientWidth) return;
     root.classList.toggle('narrow', root.clientWidth < 620);
     sizes.length = 0;
-    barEnd = box.offsetLeft ? 0 : bar.lastElementChild.offsetLeft + bar.lastElementChild.offsetWidth + 16;  // beside or over
+    barEnd = bar.lastElementChild.offsetLeft + bar.lastElementChild.offsetWidth + 16;
     Graph.width(box.clientWidth).height(box.clientHeight);
   };
   new ResizeObserver(fit).observe(box); fit();
@@ -847,14 +825,13 @@ CSS = """
   letter-spacing:-0.01em; color:var(--ink); margin:0; }
 .nv-masthead p { font-size:15px; color:var(--graphite); margin:0; max-width:68ch; }
 
-/* the Ask page: the map and the stats on top, the chat and its references below, both rows split 75/25. Heights come
+/* the Ask page: the map on top, the chat and its references below, split 75/25. Heights come
    from the window (--nv-win: FIT_JS sets it inside the Spaces frame, where 100vh is the whole page), never from the
    content: the page keeps its size while the chat, the references and the summaries grow inside it. */
-.nv-ask-page { --band:clamp(180px, calc(var(--nv-win, 100vh) * .25), 260px); gap:16px !important; }
-.nv-band, .nv-work { display:grid !important; grid-template-columns:minmax(0, 3fr) minmax(250px, 1fr); gap:20px !important; }
-.nv-band > *, .nv-work > * { min-width:0 !important; width:auto !important; }
-.nv-band { align-items:start !important; }
-.nv-band > .column { gap:0 !important; }
+.nv-ask-page { --band:clamp(200px, calc(var(--nv-win, 100vh) * .3), 340px); gap:16px !important; }
+.nv-band { gap:0 !important; }
+.nv-work { display:grid !important; grid-template-columns:minmax(0, 3fr) minmax(250px, 1fr); gap:20px !important; }
+.nv-work > * { min-width:0 !important; width:auto !important; }
 .dark .nv-ask-page { color-scheme:dark; }  /* dark scrollbars */
 .nv-data { display:none !important; }  /* hidden data for the map's script */
 .nv-work { height:clamp(400px, calc(var(--nv-win, 100vh) - var(--band) - 175px), 720px); align-items:stretch !important; }
@@ -871,11 +848,10 @@ CSS = """
   padding:12px 14px !important; scrollbar-width:thin; }
 .nv-side .tabitem > .column { gap:10px !important; }
 .nv-side-empty { font-size:14px; line-height:1.5; color:var(--graphite); margin:0; }
-/* narrow windows and phones: the chat first, then the panel, then the map and the stats */
+/* narrow windows and phones: the chat first, then the panel, then the map */
 @media (max-width: 960px) {
   .nv-band { order:2; }
-  .nv-band, .nv-work { grid-template-columns:minmax(0, 1fr); }
-  .nv-work { height:auto; }
+  .nv-work { grid-template-columns:minmax(0, 1fr); height:auto; }
   .nv-chat { height:560px; }
   .nv-side { height:440px; }
   .nv-map:not(.big) { height:320px; }  /* its controls and the paper card lie over it here */
@@ -1132,16 +1108,15 @@ CSS = """
 .nv-about code { font-size:.9em; background:color-mix(in srgb, var(--rule) 45%, transparent); padding:0 4px;
   border-radius:3px; white-space:normal; word-break:break-word; }
 
-/* the stats beside the map: two numbers, then papers per day, coloured on the map's own recency ramp */
-.nv-stats { height:var(--band); display:flex; flex-direction:column; gap:8px; }
+/* the stats on top of the Browse tab: two numbers, then papers per day, coloured on the map's own recency ramp */
+.nv-stats { display:grid; grid-template-columns:minmax(260px, 1fr) 3fr; gap:6px 32px; }
+.nv-stats > dl { grid-row:1 / span 2; align-self:center; }
 .nv-stats dl { display:grid; grid-template-columns:1fr 1fr; gap:0 14px; margin:0; }
 .nv-stats dt { font-size:12px; line-height:1.4; color:var(--graphite); }
 .nv-stats dd { margin:0; font-family:var(--serif); font-size:27px; line-height:1.2; font-weight:500; color:var(--ink);
   font-variant-numeric:tabular-nums; }
 .nv-stats dd.by { font-family:inherit; font-size:12px; font-weight:400; color:var(--graphite); }
-.nv-stats .nv-chart { flex:1 1 auto; display:flex; flex-direction:column; min-height:60px; }
-.nv-stats .nv-bars { flex:1 1 auto; height:auto; min-height:36px; }
-.nv-stats-none { flex:1 1 auto; font-size:14px; line-height:1.5; color:var(--ink); margin:0; }
+.nv-stats-none { align-self:center; font-size:14px; line-height:1.5; color:var(--ink); margin:0; }
 .nv-stats-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; line-height:1.35;
   color:var(--graphite); }
 .nv-stats-foot .nv-pop-open { padding:3px 10px; font-size:12px; }
@@ -1153,8 +1128,8 @@ CSS = """
 .nv-chart { position:relative; }
 .nv-bars { position:relative; display:flex; align-items:flex-end; gap:3px; height:56px;
   border-bottom:1px solid var(--graphite); }
-.nv-bar { position:relative; flex:1 1 0; height:100%; display:flex; align-items:flex-end; outline:none;
-  cursor:pointer; }
+.nv-bar { position:relative; flex:1 1 0; height:100%; display:flex; align-items:flex-end; outline:none; }
+.nv-bar[data-nv-day] { cursor:pointer; }
 .nv-bar i { display:block; width:100%; border-radius:2px 2px 0 0; min-height:0;
   background:color-mix(in srgb, var(--kept) var(--tone, 100%), var(--map-old)); }
 .nv-bar.today i { opacity:.55; }
@@ -1187,21 +1162,12 @@ CSS = """
 .nv-map-bar { position:absolute; top:10px; left:10px; right:10px; display:flex; align-items:center; gap:8px; z-index:2;
   pointer-events:none; }
 .nv-map-bar > * { pointer-events:auto; }
-/* .narrow is set by the script from the map's own width, which the window's width no longer tells */
-.nv-map.big:not(.narrow):has(.nv-map-card:not([hidden])) .nv-map-bar { right:360px; }  /* beside the open card */
 .nv-map-bar button, .nv-ex-open { margin:0 !important; }
-/* the slim band has no height to spare: the controls get a column of their own, and the map the rest */
-.nv-map:not(.narrow):not(.big) .nv-map-bar { right:auto; width:210px; flex-wrap:wrap; }
-.nv-map:not(.narrow):not(.big) .nv-map-bar input { flex:1 0 100%; }
-.nv-map:not(.narrow):not(.big) .nv-map-bar button { flex:1 1 auto; }
-.nv-map:not(.narrow):not(.big) .nv-map-canvas, .nv-map:not(.narrow):not(.big) .nv-map-labels { left:230px; }
-.nv-map:not(.narrow):not(.big) .nv-map-hint { width:200px; line-height:1.4; }
-.nv-map-find { flex:0 1 320px; min-width:0; font-size:14px; padding:6px 10px; border:1px solid var(--rule);
-  border-radius:4px; background:var(--field); color:var(--ink); }
 .nv-map-reset, .nv-map-size { font-size:13px; padding:6px 12px; border:1px solid var(--rule); border-radius:4px;
   background:var(--field); color:var(--ink); cursor:pointer; white-space:nowrap; }
 .nv-map-hint { position:absolute; left:10px; bottom:8px; margin:0; font-size:12px; color:var(--graphite);
   pointer-events:none; z-index:2; }
+/* .narrow is set by the script from the map's own width */
 .nv-map.narrow .nv-map-hint { display:none; }
 .nv-map-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; margin:0;
   font-family:var(--serif); font-size:17px; color:var(--graphite); text-align:center; padding:24px; }
@@ -1281,6 +1247,7 @@ button.nv-hist-clear { border:1px solid var(--rule) !important; padding:3px 10px
 .nv-post-note { font-size:13px; color:var(--graphite); margin:6px 0 0; max-width:68ch; }
 
 @media (max-width: 640px) {
+  .nv-stats { grid-template-columns:minmax(0, 1fr); gap:10px; }
   .nv-about table, .nv-about tbody, .nv-about tr, .nv-about td { display:block; width:auto !important; }
   .nv-about thead { display:none; }
   .nv-about tr { padding:12px 0; border-bottom:1px solid var(--rule) !important; }
@@ -1411,7 +1378,7 @@ def masthead_html(store: CorpusStore) -> str:
     return f'<header class="nv-masthead"><h1>AI Research Navigator</h1><p>{line}</p>{menu}</header>'
 
 
-# ---------------------------------------------------------------- the stats beside the map
+# ---------------------------------------------------------------- the stats on the Browse tab
 def _week_change(week: int, prev: int) -> str:
     if not prev:
         return "the first week collected" if week else ""
@@ -1434,10 +1401,12 @@ def papers_chart(days: list[tuple[date, int, int]]) -> str:
         posts_line = f", {_plural(posts, 'blog post')}" if posts else ""
         label = d.strftime('%a %-d %b')
         tip = f"{label}: {_plural(papers, 'paper')}{posts_line}" + (" (so far today)" if d == today else "")
-        # the same paper-to-teal ramp as the map's points, so the strip doubles as the map's legend
+        # the same paper-to-teal ramp as the map's points, so a day looks as fresh here as on the map
         tone = round(100 * (i / (n - 1)) ** 1.5) if n > 1 else 100
-        bars.append(f'<span class="nv-bar{" today" if d == today else ""}" role="button" tabindex="0" '
-                    f'data-nv-day="{d.isoformat()}" data-nv-label="{label}" aria-label="{tip}. Show on the map">'
+        # a day with nothing published is not in the Published filter, so its bar picks nothing
+        picks = (f' role="button" tabindex="0" aria-pressed="false" data-nv-day="{d.isoformat()}" '
+                 f'aria-label="{tip}. Show this day"' if papers or posts else "")
+        bars.append(f'<span class="nv-bar{" today" if d == today else ""}"{picks}>'
                     f'<i style="height:{max(4, 100 * papers / top) if papers else 0:.1f}%;--tone:{tone}%"></i>'
                     f'<span class="tip">{tip}</span></span>')
     xlabs = (f'<span>{days[0][0].strftime("%-d %b")}</span><span>{today.strftime("%-d %b")}</span>')
@@ -1455,11 +1424,11 @@ def _days_table(days: list[tuple[date, int, int]]) -> str:
 
 
 def stats_html(stats: dict) -> str:
-    """The panel beside the map: the collection's size, this week's papers, and the last 14 days as bars that light a
-    day's papers on the map. The day-by-day numbers wait in a pop-up."""
+    """The strip on the Browse tab: the collection's size, this week's papers, and the last days as bars that filter
+    the list to one day. The day-by-day numbers wait in a pop-up."""
     if not stats["total"]:
-        return ('<p class="nv-hint">The collection is being gathered. The map of its papers and the new '
-                'papers per day appear here once it is ready.</p>')
+        return ('<p class="nv-hint">The collection is being gathered. Its size and the new papers per '
+                'day appear here once it is ready.</p>')
     days, week = stats["days"], stats["week"]
     n = len(days)
     best = max(days, key=lambda x: x[1])
@@ -1480,7 +1449,7 @@ def stats_html(stats: dict) -> str:
     return (f'<section class="nv-stats" aria-label="The collection, and new papers over the last {n} days">'
             f'<dl><div><dt>In the collection</dt><dd>{stats["total"]:,}</dd></div>'
             f'<div><dt>New papers, 7 days</dt><dd>{week:,}</dd><dd class="by">{_week_change(week, stats["prev_week"])}</dd>'
-            f'</div></dl>{chart}<div class="nv-stats-foot"><span>Pick a day to see it on the map</span>{details}</div>'
+            f'</div></dl>{chart}<div class="nv-stats-foot"><span>Pick a day to list it below</span>{details}</div>'
             f'</section>')
 
 
@@ -2192,6 +2161,13 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         days = [(f'{d.strftime("%a %-d %b")} ({len(g):,})', d.isoformat()) for d, g in latest_groups(None, "any")]
         return gr.update(choices=[(w, w) for w in DATE_WINDOWS] + days, value=ANY_TIME)
 
+    def pick_day(evt: gr.EventData, current: str):
+        """A day's bar was clicked: list that day, or every day again if it was the one shown."""
+        day = str((evt._data or {}).get("day"))
+        if day not in {d.isoformat() for d, _ in latest_groups(None, "any")}:
+            return gr.skip()
+        return ANY_TIME if day == current else day
+
     def status() -> str:
         """Collection size, last update time and the health of each source."""
         s = store.stats()
@@ -2229,7 +2205,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
         return research_map(store, max_age_days=app_settings.map_refresh_days)
 
     def landing() -> tuple[str, str]:
-        return (stats_html(collection_stats(store)),
+        # the same days as the list, so every bar leads to one
+        return (stats_html(collection_stats(store, days=LATEST_DAYS)),
                 map_payload_html(research_map(store, max_age_days=app_settings.map_refresh_days)))
 
     global _topic_lookup
@@ -2302,18 +2279,15 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
             gr.LoginButton("Sign in with Hugging Face", logout_value="Sign out ({})", size="sm", elem_classes="nv-login")
         with gr.Tabs():
             with gr.Tab("Ask"):
-                # two rows on one 75/25 split: the map over the chat, the stats over the references. CSS (.nv-band,
-                # .nv-work) sets the heights, so nothing that loads or grows inside moves the page.
+                # the map over the chat and its references. CSS (.nv-band, .nv-work) sets the heights, so nothing that
+                # loads or grows inside moves the page.
                 with gr.Column(elem_classes="nv-ask-page"):
-                    with gr.Row(elem_classes="nv-band"):
-                        with gr.Column(scale=3, min_width=0):
-                            # the map stays mounted for the whole visit; the chat only changes what it lights
-                            gr.HTML(MAP_HTML, head=MAP_HEAD, js_on_load=MAP_JS, server_functions=[map_data],
-                                    elem_classes="nv-flush")
-                            map_payload = gr.HTML("", elem_classes="nv-flush nv-data")  # filled privately by demo.load
-                            focus = gr.HTML("", elem_classes=["nv-flush", "nv-data", "nv-focus"])  # what the map lights
-                        with gr.Column(scale=1, min_width=0):
-                            stats = gr.HTML(elem_classes="nv-flush")
+                    with gr.Column(elem_classes="nv-band", min_width=0):
+                        # the map stays mounted for the whole visit; the chat only changes what it lights
+                        gr.HTML(MAP_HTML, head=MAP_HEAD, js_on_load=MAP_JS, server_functions=[map_data],
+                                elem_classes="nv-flush")
+                        map_payload = gr.HTML("", elem_classes="nv-flush nv-data")  # filled privately by demo.load
+                        focus = gr.HTML("", elem_classes=["nv-flush", "nv-data", "nv-focus"])  # what the map lights
                     with gr.Row(elem_classes="nv-work"):
                         with gr.Column(scale=3, min_width=0, elem_classes="nv-chat"):
                             with gr.Row(elem_classes="nv-chat-head"):
@@ -2404,6 +2378,7 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                 gr.api(assistant_fn, api_name="research_assistant")
 
             with gr.Tab("Browse"):
+                stats = gr.HTML(js_on_load=STATS_JS)
                 q = gr.Textbox(placeholder='Keywords, e.g. diffusion "video editing"', show_label=False,
                                submit_btn="Search", elem_classes="nv-ask")
                 with gr.Row(elem_classes="nv-filters"):
@@ -2424,6 +2399,8 @@ def build_ui(store: CorpusStore, source_names: list[str], assistant_fn: Callable
                          api_visibility="private")
                 for comp in (b_sources, b_type, b_published, b_sort):
                     comp.change(browse, b_inputs, b_out, api_visibility="private")
+                stats.click(pick_day, b_published, b_published, show_progress="hidden", api_visibility="private")
+                b_published.change(None, b_published, None, js=MARK_DAY_JS, api_visibility="private")
                 b_more.click(browse_more, b_inputs + [b_shown], b_out, api_visibility="private")
                 gr.api(search, api_name="search")
                 gr.api(latest, api_name="latest_feed")

@@ -89,7 +89,7 @@ flowchart TD
    marked "Low match" under a warning, so a weak result is never presented as a strong one.
    The list is built straight from the collection, so its titles and links can't be made up.
 
-The Ask tab is a chat. Above it is the map of the papers, and beside the map how many there are and how many are new. An
+The Ask tab is a chat with the map of the papers above it. An
 empty chat offers one example question, a different one each time; the "Examples" button next to "New chat" opens them
 all. The panel beside the chat has three tabs. "References" lists the papers behind the latest answer, or behind any
 earlier answer you click; open one to read its summary. "Steps" is the "sieve", with the real count at each step.
@@ -127,11 +127,15 @@ Neither does a question about self-harm, which gets a pointer to help instead. A
 can reach the cache or a GPU. Programs that use the API or MCP server have no sign-in, so they are told apart by a keyed
 hash of their network address, never the address itself.
 
+### Searching the collection
+
+The Browse tab is for searching and for the numbers. On top are the size of the collection, this week's new papers
+compared with last week's, and a chart of new papers per day over the last 10 days. Pick a day in the chart to list what
+was published then; pick it again to see every day. Below are the keyword search, the filters and the list.
+
 ### The landing page and the research map
 
-The Ask tab opens on a slim 3D map of the papers with the chat under it; "Expand" gives the map most of the window. Beside
-it are the size of the collection, this week's new papers compared with last week's, and a chart of new papers per day
-over the last 14 days. Pick a day to light its papers on the map.
+The Ask tab opens on a 3D map of the papers with the chat under it; "Expand" gives the map most of the window.
 
 The map follows the chat. Each answer lights up and numbers its references and moves the view to them; papers from
 earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map and find it in the references. A

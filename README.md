@@ -24,8 +24,8 @@ tags:
 Keep up with AI research without paying for anything. The app collects new papers and posts from open sources, then lets you search them in two ways:
 
 - **Ask**: a chat over an agentic RAG pipeline in **LangGraph**, using **LangChain** components and an open LLM (Qwen2.5-7B-Instruct on ZeroGPU). You get an overall summary with citations, then every matching reference (not a fixed top-N), each with a short summary; sort and filter the list afterwards by relevance, date, upvotes, type or source. Ask follow-ups in the same chat, up to 12 questions; it warns you near the end, then offers a fresh chat or one that continues from your last question. The panel beside the chat holds the references, the *sieve* (how the collection was narrowed at each step: pulled, reranked, reviewed, listed) and your past chats, grouped by day, week and month; click one to bring it back instantly and go on (saved in your own browser only). Asking needs a Hugging Face sign-in; the owner can see who asked what, with personal data masked, and three attempts to break the assistant block an account.
-- **Browse**: the last 10 days of papers and posts, grouped by date with the most upvoted first; pick a day to see all of it. Type keywords and the same list becomes a BM25 search over the whole collection, with every match (50 at a time). Filter by source, type and date and choose the sort order in either case. Put a phrase in `"quotes"` to require it word for word.
-- **Research map**: above the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper, or expand the map to explore it. Beside it, a chart of new papers per day over the last two weeks doubles as the map's colour key (newer papers are a stronger teal); pick a day to light its papers on the map. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Browse list. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
+- **Browse**: the last 10 days of papers and posts, grouped by date with the most upvoted first. On top are the size of the collection and a chart of new papers per day; pick a day in it to see all of that day. Type keywords and the same list becomes a BM25 search over the whole collection, with every match (50 at a time). Filter by source, type and date and choose the sort order in either case. Put a phrase in `"quotes"` to require it word for word.
+- **Research map**: above the chat, a 3D map of every paper follows the conversation: each answer lights up and numbers its references, and earlier ones stay faint. Click a citation to fly to that paper, or expand the map to explore it. Newer papers have a stronger colour. Topics are found automatically and grouped into up to eight fields, each with its own colour; the same colour tags a paper's topic in the Ask references and the Browse list. Each paper links to its nearest papers, and you can fly around and hop from paper to paper.
 - **Themes**: pick Ink, Black and white, Sunset (yellow and orange) or Ocean from the menu at the top right; each has a light and a dark version, and your choice is remembered in your browser.
 - **Post**: pick a topic (computer vision, time series forecasting, AI agents… or your own) and get a ready-to-post LinkedIn roundup of its papers and blog posts from the last 7 days. Tick or untick items, add more by keyword, edit the text and copy it; *Rewrite with AI* polishes the draft with the same open LLM. Also available as the `weekly_post` API/MCP tool.
 
@@ -127,7 +127,7 @@ flowchart TD
    marked "Low match" under a warning, so a weak result is never presented as a strong one.
    The list is built straight from the collection, so its titles and links can't be made up.
 
-The Ask tab is a chat. Above it is the map of the papers, and beside the map how many there are and how many are new. An
+The Ask tab is a chat with the map of the papers above it. An
 empty chat offers one example question, a different one each time; the "Examples" button next to "New chat" opens them
 all. The panel beside the chat has three tabs. "References" lists the papers behind the latest answer, or behind any
 earlier answer you click; open one to read its summary. "Steps" is the "sieve", with the real count at each step.
@@ -165,11 +165,15 @@ Neither does a question about self-harm, which gets a pointer to help instead. A
 can reach the cache or a GPU. Programs that use the API or MCP server have no sign-in, so they are told apart by a keyed
 hash of their network address, never the address itself.
 
+### Searching the collection
+
+The Browse tab is for searching and for the numbers. On top are the size of the collection, this week's new papers
+compared with last week's, and a chart of new papers per day over the last 10 days. Pick a day in the chart to list what
+was published then; pick it again to see every day. Below are the keyword search, the filters and the list.
+
 ### The landing page and the research map
 
-The Ask tab opens on a slim 3D map of the papers with the chat under it; "Expand" gives the map most of the window. Beside
-it are the size of the collection, this week's new papers compared with last week's, and a chart of new papers per day
-over the last 14 days. Pick a day to light its papers on the map.
+The Ask tab opens on a 3D map of the papers with the chat under it; "Expand" gives the map most of the window.
 
 The map follows the chat. Each answer lights up and numbers its references and moves the view to them; papers from
 earlier answers stay faintly coloured, and the rest go grey. Click [2] in an answer to open that paper on the map and find it in the references. A
