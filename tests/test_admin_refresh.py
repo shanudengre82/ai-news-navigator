@@ -54,7 +54,9 @@ def test_on_your_own_machine_anyone_may_collect(tmp_path):
 def test_the_button_starts_hidden(tmp_path):
     demo, _ = build(tmp_path)
     button = next(b for b in demo.blocks.values() if getattr(b, "value", "") == "Collect new papers now")
-    assert button.parent.parent.visible is False  # the column around the button's row
+    box = button.parent.parent  # the column around the button's row
+    assert box.visible is False
+    assert box.parent.children[0] is box  # above the table of sources, which would push it off the screen
 
 
 @pytest.fixture
